@@ -107,6 +107,8 @@ interface CachedMessages {
 const messageCache = new Map<string, CachedMessages>()
 /** 缓存上限：保留最近访问的若干个会话，超出淘汰最早写入的 */
 const MESSAGE_CACHE_LIMIT = 20
+// 交互模式每个工作区每次页面加载只声明一次：后端据此决定挂 agent_dispatch 还是阻塞式 agent
+const declaredInteractiveAgents = new Set<string>()
 
 /** 已粘贴/拖入的图片：base64 为发送用内容，previewUrl 为本地缩略图 */
 interface ImageAttachment {
@@ -764,20 +766,22 @@ export default function Session() {
   /**
    * ensureAgentReady
    * 参数：wsId workspace ID
-   * 核心流程：getAgent 查询 is_ready → 未就绪则 initAgent 初始化后复查；全程异常归入 unready
+   * 核心流程：先声明一次交互模式（后端在空闲时才会把早先按无交互建好的 coordinator
+   *           升级，升级后才有 agent_dispatch），再 getAgent 复查 is_ready；异常归入 unready。
+   *           忙时那次声明会被后端跳过，所以不记入已声明集合，下次挂载再试
    */
   async function ensureAgentReady(wsId: string) {
     setAgentState("checking")
     try {
-      const info = await getAgent(wsId)
-      if (info.is_ready) {
-        setAgentState("ready")
+      if (!declaredInteractiveAgents.has(wsId)) {
+        await initAgent(wsId)
+        const info = await getAgent(wsId)
+        if (!info.is_busy) declaredInteractiveAgents.add(wsId)
+        setAgentState(info.is_ready ? "ready" : "unready")
         return
       }
-      // 未就绪：触发初始化后复查一次
-      await initAgent(wsId)
-      const after = await getAgent(wsId)
-      setAgentState(after.is_ready ? "ready" : "unready")
+      const info = await getAgent(wsId)
+      setAgentState(info.is_ready ? "ready" : "unready")
     } catch {
       setAgentState("unready")
     }

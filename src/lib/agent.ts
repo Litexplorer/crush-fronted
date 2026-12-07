@@ -51,10 +51,12 @@ export function newRunId(): string {
 
 /**
  * initAgent
- * 参数：wsId workspace ID；interactive 是否交互模式（本阶段固定 false）
- * 核心流程：POST /agent/init 触发 agent 初始化；后端不返回响应体，仅以状态码表示成败
+ * 参数：wsId workspace ID；interactive 是否交互模式（Web 端默认 true）
+ * 核心流程：POST /agent/init 触发 agent 初始化；后端不返回响应体，仅以状态码表示成败。
+ *           交互模式挂 agent_dispatch（异步下发子 agent），无交互模式挂阻塞式 agent；
+ *           Web 端能接收子 agent 的后续报告，因此按交互模式初始化
  */
-export async function initAgent(wsId: string, interactive = false): Promise<void> {
+export async function initAgent(wsId: string, interactive = true): Promise<void> {
   await httpPost(`/workspaces/${encodeURIComponent(wsId)}/agent/init`, { interactive })
 }
 
