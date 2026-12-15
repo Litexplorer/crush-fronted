@@ -13,13 +13,35 @@
  */
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
-import { getSession, listMessagesPage, renameSession, summarizeSession, type Session, type SessionMessage } from "../lib/sessions"
-import { cancel, getAgent, initAgent, newRunId, sendMessage, setCurrentSession } from "../lib/agent"
+import {
+  acceptSummarizePreview,
+  deleteTurn,
+  discardSummarizePreview,
+  getSession,
+  listMessagesPage,
+  previewSummarizeSession,
+  renameSession,
+  restoreSummarizeSession,
+  summarizeSession,
+  type Session,
+  type SessionMessage,
+  type SummarizePreview,
+} from "../lib/sessions"
+import { cancel, getAgentFull, initAgent, newRunId, sendMessage, setCurrentSession, setMainAgent, updateAgent } from "../lib/agent"
 import { closeEvents, ensureEvents, eventsConnection, onEventsOpen, subscribeEvents, type WorkspaceEvent } from "../lib/events"
 import { setSessionRunning } from "../lib/run-status"
-import { grantPermission, getSkip, setSkip, type PermissionAction, type PermissionRequest } from "../lib/permissions"
+import {
+  getPermissionMode,
+  getSkip,
+  grantPermission,
+  setPermissionMode,
+  type PermissionAction,
+  type PermissionMode,
+  type PermissionRequest,
+} from "../lib/permissions"
 import { answerQuestions, cancelQuestions, type QuestionRequest, type QuestionResponse } from "../lib/questions"
-import { MessageItem, textOf, type TimelineMessage, type ToolCallPartData, type ToolResultPartData } from "../components/message/parts"
+import { MessageItem, isSubagentCall, textOf, type TimelineMessage, type ToolCallPartData, type ToolResultPartData } from "../components/message/parts"
+import { MarkdownText } from "../components/message/markdown"
 import { buildJobOutputGroups } from "../components/message/job-output"
 import { InlineTitle } from "../components/inline-title"
 import RunningIndicator from "../components/message/running-indicator"
@@ -47,7 +69,17 @@ import {
   publishSessionQuestions,
   questionJumpRequest,
 } from "../lib/session-questions"
-import { compactRequest, ensureSessionTab, openSessions, retargetSessionTabs, updateSessionTab } from "../lib/ui-store"
+import {
+  compactRequest,
+  consumeMessageJump,
+  ensureSessionTab,
+  messageJumpRequest,
+  openSessions,
+  previewCompactRequest,
+  restoreCompactRequest,
+  retargetSessionTabs,
+  updateSessionTab,
+} from "../lib/ui-store"
 import VirtualTimeline from "../components/message/virtual-timeline"
 import { recalledWorkspacePath, recalledYolo, rememberWorkspace, rememberYolo, selectedWorkspace, setSelectedWorkspace } from "../lib/workspace-store"
 import { createWorkspace, getWorkspace, type Workspace } from "../lib/workspaces"
@@ -333,6 +365,21 @@ export default function Session() {
   const [refreshing, setRefreshing] = createSignal(false)
   // 会话压缩：请求同步等待摘要生成，期间禁止发送并展示忙碌态
   const [compacting, setCompacting] = createSignal(false)
+  // 压缩预览：预览接口生成的 checkpoint，确认前可保留或丢弃
+  const [compactPreview, setCompactPreview] = createSignal<SummarizePreview | undefined>()
+  const [previewBusy, setPreviewBusy] = createSignal(false)
+  const [previewError, setPreviewError] = createSignal("")
+  // Plan 模式：工作区活跃 agent 为 plan 时为 true
+  const [planMode, setPlanMode] = createSignal(false)
+  const [planPending, setPlanPending] = createSignal(false)
+  const [planError, setPlanError] = createSignal("")
+  // sysadmin 二次确认：首次点击只进入待确认态，再点一次才切换，3 秒后自动解除
+  const [sysadminArmed, setSysadminArmed] = createSignal(false)
+  let sysadminArmTimer: ReturnType<typeof setTimeout> | undefined
+  // 删除回合确认：待删除回合内的锚点消息（undefined 表示未打开确认框）
+  const [deleteTurnTarget, setDeleteTurnTarget] = createSignal<ChatMessage | undefined>()
+  const [deleteTurnBusy, setDeleteTurnBusy] = createSignal(false)
+  const [deleteTurnError, setDeleteTurnError] = createSignal("")
   const [agentState, setAgentState] = createSignal<AgentState>("checking")
   const [draft, setDraft] = createSignal("")
   const [sendError, setSendError] = createSignal("")
@@ -359,11 +406,12 @@ export default function Session() {
   const [quesResponding, setQuesResponding] = createSignal(false)
   const [quesError, setQuesError] = createSignal("")
 
-  // YOLO 开关：undefined 表示尚未加载；切换走乐观更新，失败回滚
+  // 权限模式：undefined 表示尚未加载；YOLO 开关与 Sysadmin 按钮都读写这一份状态
+  const [permMode, setPermMode] = createSignal<PermissionMode | undefined>(undefined)
   const [yolo, setYolo] = createSignal<boolean | undefined>(undefined)
   const [yoloPending, setYoloPending] = createSignal(false)
   const [yoloError, setYoloError] = createSignal("")
-  // YOLO 请求序号：切换工作区时自增，旧请求的响应回来直接丢弃，避免串台
+  // 权限模式请求序号：切换工作区时自增，旧请求的响应回来直接丢弃，避免串台
   let yoloRequestSeq = 0
 
   // 消息跳转高亮定时器：重复点击时重置
@@ -767,7 +815,7 @@ export default function Session() {
    * ensureAgentReady
    * 参数：wsId workspace ID
    * 核心流程：先声明一次交互模式（后端在空闲时才会把早先按无交互建好的 coordinator
-   *           升级，升级后才有 agent_dispatch），再 getAgent 复查 is_ready；异常归入 unready。
+   *           升级，升级后才有 agent_dispatch），再 getAgentFull 复查 is_ready；异常归入 unready。
    *           忙时那次声明会被后端跳过，所以不记入已声明集合，下次挂载再试
    */
   async function ensureAgentReady(wsId: string) {
@@ -775,12 +823,14 @@ export default function Session() {
     try {
       if (!declaredInteractiveAgents.has(wsId)) {
         await initAgent(wsId)
-        const info = await getAgent(wsId)
+        const info = await getAgentFull(wsId)
         if (!info.is_busy) declaredInteractiveAgents.add(wsId)
+        setPlanMode(info.main_agent === "plan")
         setAgentState(info.is_ready ? "ready" : "unready")
         return
       }
-      const info = await getAgent(wsId)
+      const info = await getAgentFull(wsId)
+      setPlanMode(info.main_agent === "plan")
       setAgentState(info.is_ready ? "ready" : "unready")
     } catch {
       setAgentState("unready")
@@ -844,7 +894,9 @@ export default function Session() {
     for (const part of message.parts) {
       if (part.type !== "tool_call") continue
       const call = (part.data ?? {}) as ToolCallPartData
-      if (call.name !== "agent" || !call.id) continue
+      // 阻塞式 agent 与后台派发 agent_dispatch 都用「父消息 ID$$工具调用 ID」作为子会话 ID；
+      // 登记后子会话的 SSE 消息才会被 handleEvent 接收，并持续刷新到卡片（含 agent_send 重新唤醒）
+      if (!call.id || !isSubagentCall(call.name)) continue
       knownSubagentIds.add(childSessionId(message.id, call.id))
     }
   }
@@ -1004,6 +1056,35 @@ export default function Session() {
     return map
   })
 
+  /**
+   * subagentLifecycle
+   * 核心流程：按消息顺序扫描父会话，记录每个子 agent label 最后一条信号 ——
+   *           agent_send 调用把 label 置回 running，sub_agent_report 回执把它置为 reported；
+   *           供派发卡片判断是否被 agent_send 重新唤醒（旧回执仍留在历史里）
+   */
+  const subagentLifecycle = createMemo(() => {
+    const map = new Map<string, "running" | "reported">()
+    for (const message of messages()) {
+      for (const part of message.parts) {
+        if (part.type === "sub_agent_report") {
+          const data = (part.data ?? {}) as SubagentReportPartData
+          if (data.label) map.set(data.label, "reported")
+          continue
+        }
+        if (part.type !== "tool_call") continue
+        const call = (part.data ?? {}) as ToolCallPartData
+        if (call.name !== "agent_send" || !call.input) continue
+        try {
+          const input = JSON.parse(call.input) as { label?: unknown }
+          if (typeof input.label === "string" && input.label.trim()) map.set(input.label.trim(), "running")
+        } catch {
+          // 流式输入未完整时跳过，完整事件到达后会再次扫描
+        }
+      }
+    }
+    return map
+  })
+
   const subagentStore: SubagentStore = {
     messages: subagentMessages,
     sessions: subagentSessions,
@@ -1014,6 +1095,7 @@ export default function Session() {
     jobOutputGroups,
     toolProgress: toolProgressByShell,
     reports: subagentReports,
+    lifecycle: subagentLifecycle,
     ensure: (sessionId) => void ensureSubagentLoaded(sessionId),
   }
 
@@ -1193,11 +1275,18 @@ export default function Session() {
     const cached = path ? recalledYolo(path) : undefined
     setYolo(cached)
     try {
-      // 读取工作区级跳过权限开关：成功后映射到本地开关状态并回写缓存
-      const skip = await getSkip(wsId)
+      // 优先读取权限模式接口，老服务端没有该接口时退回 legacy skip 开关
+      let mode: PermissionMode
+      try {
+        mode = await getPermissionMode(wsId)
+      } catch {
+        mode = (await getSkip(wsId)) ? "yolo" : "normal"
+      }
       if (params.workspaceId !== wsId || seq !== yoloRequestSeq) return
-      setYolo(skip)
-      if (path) rememberYolo(path, skip)
+      setPermMode(mode)
+      const on = mode !== "normal"
+      setYolo(on)
+      if (path) rememberYolo(path, on)
     } catch (err) {
       if (params.workspaceId !== wsId || seq !== yoloRequestSeq) return
       setYolo(cached ?? false)
@@ -1206,30 +1295,232 @@ export default function Session() {
   }
 
   /**
-   * toggleYolo
-   * 参数：无
-   * 核心流程：乐观翻转开关 → POST setSkip → 失败回滚到旧值并在开关旁提示错误
+   * applyPermissionMode
+   * 参数：wsId workspace ID；next 目标权限模式
+   * 核心流程：乐观写入本地模式与 YOLO 开关 → POST permissions/mode →
+   *           失败回滚到旧值并展示后端 message，成功后回写按路径的本地缓存
    */
-  async function toggleYolo() {
-    const wsId = params.workspaceId
-    const prev = yolo() === true
-    if (!wsId || yoloPending()) return
+  async function applyPermissionMode(wsId: string, next: PermissionMode) {
+    const prevMode = permMode() ?? (yolo() === true ? "yolo" : "normal")
+    if (yoloPending()) return
     // 作废仍在飞行中的 loadYolo：避免旧 GET 结果回来把刚切换的状态覆盖掉
     yoloRequestSeq++
-    setYolo(!prev)
+    setPermMode(next)
+    setYolo(next !== "normal")
     setYoloPending(true)
     setYoloError("")
+    setSysadminArmed(false)
     try {
-      await setSkip(wsId, !prev)
-      // 成功后回写按路径的本地缓存：workspace 被回收重建时可回填
+      await setPermissionMode(wsId, next)
       const path = workspacePathFor(wsId)
-      if (path) rememberYolo(path, !prev)
+      if (path) rememberYolo(path, next !== "normal")
     } catch (err) {
-      // 请求失败：回滚开关并展示后端 message
-      setYolo(prev)
+      setPermMode(prevMode)
+      setYolo(prevMode !== "normal")
       setYoloError(errorMessage(err))
     } finally {
       setYoloPending(false)
+    }
+  }
+
+  /**
+   * toggleYolo
+   * 参数：无
+   * 核心流程：在 normal 与 yolo 之间翻转，sysadmin 视为开启态，点一次回到 normal
+   */
+  async function toggleYolo() {
+    const wsId = params.workspaceId
+    if (!wsId) return
+    await applyPermissionMode(wsId, permMode() === "normal" || permMode() === undefined ? "yolo" : "normal")
+  }
+
+  /**
+   * toggleSysadmin
+   * 参数：无
+   * 核心流程：首次点击进入待确认态并展示警示文案，3 秒内再点一次才真正切到 sysadmin；
+   *           已在 sysadmin 时点击直接回到 normal
+   */
+  async function toggleSysadmin() {
+    const wsId = params.workspaceId
+    if (!wsId) return
+    if (permMode() === "sysadmin") {
+      await applyPermissionMode(wsId, "normal")
+      return
+    }
+    if (!sysadminArmed()) {
+      setSysadminArmed(true)
+      if (sysadminArmTimer) clearTimeout(sysadminArmTimer)
+      sysadminArmTimer = setTimeout(() => setSysadminArmed(false), 3000)
+      return
+    }
+    if (sysadminArmTimer) clearTimeout(sysadminArmTimer)
+    setSysadminArmed(false)
+    await applyPermissionMode(wsId, "sysadmin")
+  }
+
+  /**
+   * togglePlanMode
+   * 参数：无
+   * 核心流程：运行中禁止切换 → POST agent/main 切到 plan/coder → POST agent/update 重载模型配置；
+   *           成功后更新本地开关，失败保留旧状态并在按钮旁提示错误
+   */
+  async function togglePlanMode() {
+    const wsId = params.workspaceId
+    if (!wsId || planPending()) return
+    if (busy()) {
+      showComposerToast("运行中无法切换模式，请先停止当前回复")
+      return
+    }
+    const next = !planMode()
+    setPlanPending(true)
+    setPlanError("")
+    try {
+      await setMainAgent(wsId, next ? "plan" : "coder")
+      await updateAgent(wsId)
+      setPlanMode(next)
+    } catch (err) {
+      setPlanError(errorMessage(err))
+    } finally {
+      setPlanPending(false)
+    }
+  }
+
+  /**
+   * handlePreviewCompact
+   * 参数：无
+   * 核心流程：POST summarize/preview 生成 checkpoint 但不采纳 → 返回预览后打开确认弹窗；
+   *           期间复用 compacting/busy 状态禁用输入；没有可压缩内容时给出提示
+   */
+  async function handlePreviewCompact() {
+    const wsId = params.workspaceId
+    const sid = params.sessionId
+    if (!wsId || !sid || !canCompact()) return
+    setSendError("")
+    setPreviewError("")
+    setCompacting(true)
+    setBusy(true)
+    try {
+      const preview = await previewSummarizeSession(wsId, sid)
+      if (!preview.checkpoint_id) {
+        showComposerToast("当前会话没有可压缩的内容")
+        return
+      }
+      setCompactPreview(preview)
+    } catch (err) {
+      setSendError(errorMessage(err))
+    } finally {
+      setCompacting(false)
+      setBusy(false)
+    }
+  }
+
+  /**
+   * confirmCompactPreview
+   * 参数：无
+   * 核心流程：把预览原样回传 accept 接口采纳 checkpoint → 成功后关闭弹窗并刷新会话与消息
+   */
+  async function confirmCompactPreview() {
+    const wsId = params.workspaceId
+    const sid = params.sessionId
+    const preview = compactPreview()
+    if (!wsId || !sid || !preview || previewBusy()) return
+    setPreviewBusy(true)
+    setPreviewError("")
+    try {
+      await acceptSummarizePreview(wsId, sid, preview)
+      setCompactPreview(undefined)
+      await refreshSession()
+    } catch (err) {
+      setPreviewError(errorMessage(err))
+    } finally {
+      setPreviewBusy(false)
+    }
+  }
+
+  /**
+   * discardCompactPreview
+   * 参数：无
+   * 核心流程：DELETE summarize/preview/{cid} 丢弃预览 checkpoint → 关闭弹窗；
+   *           失败在弹窗内提示并保留弹窗
+   */
+  async function discardCompactPreview() {
+    const wsId = params.workspaceId
+    const sid = params.sessionId
+    const preview = compactPreview()
+    if (!wsId || !sid || !preview || previewBusy()) return
+    setPreviewBusy(true)
+    setPreviewError("")
+    try {
+      await discardSummarizePreview(wsId, sid, preview.checkpoint_id)
+      setCompactPreview(undefined)
+    } catch (err) {
+      setPreviewError(errorMessage(err))
+    } finally {
+      setPreviewBusy(false)
+    }
+  }
+
+  /**
+   * handleRestoreCompact
+   * 参数：无
+   * 核心流程：校验空闲且有摘要消息 → DELETE summarize 撤销最近一次压缩 → 重新拉取会话与消息
+   */
+  async function handleRestoreCompact() {
+    const wsId = params.workspaceId
+    const sid = params.sessionId
+    if (!wsId || !sid) return
+    if (busy() || sending() || compacting()) {
+      showComposerToast("运行中无法恢复压缩，请先停止当前回复")
+      return
+    }
+    if (!session()?.summary_message_id) {
+      showComposerToast("当前会话没有可撤销的压缩")
+      return
+    }
+    setSendError("")
+    setCompacting(true)
+    setBusy(true)
+    try {
+      await restoreSummarizeSession(wsId, sid)
+      await refreshSession()
+    } catch (err) {
+      setSendError(errorMessage(err))
+    } finally {
+      setCompacting(false)
+      setBusy(false)
+    }
+  }
+
+  /**
+   * openDeleteTurn
+   * 参数：message 作为锚点的消息（服务端会回溯到所在回合的 user 消息）
+   * 核心流程：记录锚点并打开确认弹窗
+   */
+  function openDeleteTurn(message: ChatMessage) {
+    setDeleteTurnError("")
+    setDeleteTurnTarget(message)
+  }
+
+  /**
+   * confirmDeleteTurn
+   * 参数：无
+   * 核心流程：DELETE 回合接口删除整轮对话，被删消息经 SSE deleted 事件移除；
+   *           成功后关闭弹窗，失败在弹窗内提示
+   */
+  async function confirmDeleteTurn() {
+    const wsId = params.workspaceId
+    const sid = params.sessionId
+    const target = deleteTurnTarget()
+    if (!wsId || !sid || !target || deleteTurnBusy()) return
+    setDeleteTurnBusy(true)
+    setDeleteTurnError("")
+    try {
+      await deleteTurn(wsId, sid, target.id)
+      setDeleteTurnTarget(undefined)
+    } catch (err) {
+      setDeleteTurnError(errorMessage(err))
+    } finally {
+      setDeleteTurnBusy(false)
     }
   }
 
@@ -1275,10 +1566,12 @@ export default function Session() {
     // 避免"开关显示 on 但实际仍在弹权限"的双向漂移
     if (ev.type === "permission_mode_changed") {
       const mode = (ev.payload as { mode?: string } | null)?.mode
-      if (typeof mode !== "string") return
+      if (mode !== "normal" && mode !== "yolo" && mode !== "sysadmin") return
+      setPermMode(mode)
       const on = mode !== "normal"
       setYolo(on)
       setYoloError("")
+      setSysadminArmed(false)
       const path = workspacePathFor(params.workspaceId)
       if (path) rememberYolo(path, on)
       return
@@ -1449,6 +1742,43 @@ export default function Session() {
   )
 
   /**
+   * 前缀/命令面板触发的预览压缩与恢复压缩：同样在会话页监听，
+   * 条件不满足时给出原因而不是静默失败
+   */
+  createEffect(
+    on(
+      previewCompactRequest,
+      () => {
+        if (compacting()) return
+        if (busy() || sending()) {
+          showComposerToast("运行中无法压缩会话，请先停止当前回复")
+          return
+        }
+        if (agentState() !== "ready") {
+          showComposerToast("会话尚未就绪，稍后再试")
+          return
+        }
+        if (!messages().some((m) => m.role === "user")) {
+          showComposerToast("当前会话还没有消息，无需压缩")
+          return
+        }
+        void handlePreviewCompact()
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      restoreCompactRequest,
+      () => {
+        void handleRestoreCompact()
+      },
+      { defer: true },
+    ),
+  )
+
+  /**
    * replaceHashAnchor
    * 参数：text 用于替换 # 的文本
    * 核心流程：按触发位置把草稿里的 # 换成 text → 下一帧聚焦输入框并把光标落到插入文本之后；
@@ -1527,16 +1857,18 @@ export default function Session() {
       return
     }
 
-    // 斜杠命令：/compact 直接触发压缩，不进消息流（运行中不允许，避免打断当前回合）
-    if (text === "/compact") {
-      if (busy()) {
-        showComposerToast("运行中无法压缩会话，请先停止当前回复")
+    // 斜杠命令：压缩/预览压缩/撤销压缩都不进消息流（运行中不允许，避免打断当前回合）
+    if (text === "/compact" || text === "/compact-preview" || text === "/uncompact") {
+      if (busy() || sending()) {
+        showComposerToast("运行中无法执行压缩操作，请先停止当前回复")
         return
       }
       setDraft("")
       setMentionOpen(false)
       resetHistoryCursor()
-      void handleCompact()
+      if (text === "/compact") void handleCompact()
+      else if (text === "/compact-preview") void handlePreviewCompact()
+      else void handleRestoreCompact()
       return
     }
 
@@ -1878,6 +2210,9 @@ export default function Session() {
         setActiveQuestionId("")
         setHighlightedMessageId("")
         setShowAllMessages(false)
+        setCompactPreview(undefined)
+        setDeleteTurnTarget(undefined)
+        setPlanError("")
         setWorkspaceInfo(undefined)
         if (highlightTimer) clearTimeout(highlightTimer)
         ensureEvents(wsId)
@@ -2048,6 +2383,32 @@ export default function Session() {
       },
     ),
   )
+
+  // 消息搜索点名跳转：等会话与首屏消息都就绪后再消费，
+  // 目标消息尚未加载时先翻完历史再定位，找不到给出提示
+  createEffect(() => {
+    const request = messageJumpRequest()
+    if (!request || request.sessionId !== params.sessionId) return
+    if (state() !== "ready" || messagesState() !== "ready") return
+    consumeMessageJump()
+    void jumpToExternalMessage(request.messageId)
+  })
+
+  /**
+   * jumpToExternalMessage
+   * 参数：messageId 搜索浮层点名的目标消息 id
+   * 核心流程：消息未加载且还有更早历史时先拉全量 → 仍未命中则提示 → 命中后复用 jumpToMessage 定位高亮
+   */
+  async function jumpToExternalMessage(messageId: string) {
+    if (!messages().some((message) => message.id === messageId)) {
+      if (hasMoreMessages()) await loadAllMessages()
+    }
+    if (!messages().some((message) => message.id === messageId)) {
+      showComposerToast("未找到该消息，可能已被删除")
+      return
+    }
+    jumpToMessage(messageId)
+  }
 
   /** 滚动高亮的帧句柄：同一帧内的多次滚动事件只做一次可见行查询 */
 
@@ -2422,12 +2783,32 @@ export default function Session() {
                         <div
                           id={`msg-${id}`}
                           data-message-id={id}
-                          class="rounded-[12px] transition-shadow"
+                          class="group relative rounded-[12px] transition-shadow"
                           classList={{ "ring-2 ring-accent/50": highlightedMessageId() === id }}
                         >
                           <Show when={messageById().get(id)}>
                             {(message) => (
-                              <MessageItem message={message()} showFinish={index() === visibleMessageIds().length - 1} />
+                              <>
+                                <MessageItem message={message()} showFinish={index() === visibleMessageIds().length - 1} />
+                                {/* 回合删除：悬停在用户提问上出现，确认后删除该提问及其后的整轮内容 */}
+                                <Show
+                                  when={
+                                    message().role === "user" &&
+                                    !message().pending &&
+                                    !message().is_summary_message
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label="Delete turn"
+                                    title="删除这一回合（包含该提问及其后的回复）"
+                                    class="absolute top-0 right-0 hidden rounded-[6px] border border-edge bg-deep/90 px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-[#e5484d]/60 hover:text-[#e5484d] group-hover:block"
+                                    onClick={() => openDeleteTurn(message())}
+                                  >
+                                    删除回合
+                                  </button>
+                                </Show>
+                              </>
                             )}
                           </Show>
                         </div>
@@ -2480,10 +2861,13 @@ export default function Session() {
                     onToggle={toggleTodos}
                   />
                 </Show>
-                {/* YOLO 开关：读取 permissions/skip 初始化，乐观切换、失败回滚 */}
-                <div class="mb-2 flex items-center justify-end gap-2">
+                {/* 工具栏：压缩/恢复、Plan 模式、YOLO / Sysadmin 权限模式 */}
+                <div class="mb-2 flex flex-wrap items-center justify-end gap-2">
                   <Show when={yoloError()}>
                     <span class="truncate text-[11px] text-[#e5484d]">{yoloError()}</span>
+                  </Show>
+                  <Show when={planError()}>
+                    <span class="truncate text-[11px] text-[#e5484d]">{planError()}</span>
                   </Show>
                   {/* 会话压缩：调用 summarize 接口，把历史消息折叠成一条摘要消息 */}
                   <button
@@ -2510,6 +2894,48 @@ export default function Session() {
                       Compacting…
                     </Show>
                   </button>
+                  {/* 预览压缩：先生成 checkpoint 供确认，确认前历史保持不变 */}
+                  <button
+                    type="button"
+                    aria-label="Preview compaction"
+                    title="Generate a checkpoint first and decide whether to keep it"
+                    class="rounded-[8px] border border-edge px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-raised disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={!canCompact()}
+                    onClick={() => void handlePreviewCompact()}
+                  >
+                    Preview
+                  </button>
+                  {/* 撤销压缩：仅当会话存在摘要消息时可点 */}
+                  <Show when={session()?.summary_message_id}>
+                    <button
+                      type="button"
+                      aria-label="Undo compaction"
+                      title="Restore the messages the latest compaction replaced"
+                      class="rounded-[8px] border border-edge px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-raised disabled:cursor-not-allowed disabled:opacity-40"
+                      disabled={compacting() || busy() || sending()}
+                      onClick={() => void handleRestoreCompact()}
+                    >
+                      Undo compact
+                    </button>
+                  </Show>
+                  {/* Plan 模式：切换工作区活跃 agent（plan / coder） */}
+                  <button
+                    type="button"
+                    aria-label="Toggle plan mode"
+                    title="Plan mode: plan the work before writing code"
+                    class="flex items-center gap-1.5 rounded-[8px] border px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                    classList={{
+                      "border-accent/60 bg-accent/10 text-accent": planMode(),
+                      "border-edge text-muted hover:bg-raised": !planMode(),
+                    }}
+                    disabled={planPending() || agentState() !== "ready"}
+                    onClick={() => void togglePlanMode()}
+                  >
+                    <Show when={planPending()}>
+                      <span class="size-2.5 animate-spin rounded-full border border-current/40 border-t-current" />
+                    </Show>
+                    {planMode() ? "Plan on" : "Plan"}
+                  </button>
                   <button
                     type="button"
                     title="Skip permission prompts"
@@ -2525,6 +2951,25 @@ export default function Session() {
                       <span class="size-2.5 animate-spin rounded-full border border-current/40 border-t-current" />
                     </Show>
                     {yolo() === true ? "YOLO on" : "YOLO off"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Toggle sysadmin mode"
+                    title="Sysadmin mode never asks for permission and blocks nothing; click twice to confirm"
+                    class="rounded-[8px] border px-2 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                    classList={{
+                      "border-[#e5484d]/60 bg-[#e5484d]/10 text-[#e5484d]": permMode() === "sysadmin",
+                      "border-[#f5a623]/60 bg-[#f5a623]/10 text-[#f5a623]": sysadminArmed() && permMode() !== "sysadmin",
+                      "border-edge text-muted hover:bg-raised": permMode() !== "sysadmin" && !sysadminArmed(),
+                    }}
+                    disabled={yoloPending() || permMode() === undefined}
+                    onClick={() => void toggleSysadmin()}
+                  >
+                    {sysadminArmed()
+                      ? "再次点击确认 Sysadmin"
+                      : permMode() === "sysadmin"
+                        ? "Sysadmin on"
+                        : "Sysadmin"}
                   </button>
                 </div>
                 {/* 权限 Dock：FIFO 只渲染队首，裁决后自动显示下一条 */}
@@ -2842,6 +3287,94 @@ export default function Session() {
           inactive={panelVisible()}
         />
       </div>
+
+      {/* 压缩预览弹窗：展示摘要文本与替换/保留统计，由用户决定应用或丢弃 */}
+      <Show when={compactPreview()}>
+        {(preview) => (
+          <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Compaction preview"
+              class="flex max-h-[80vh] w-full max-w-[680px] flex-col overflow-hidden rounded-[12px] border border-edge bg-base shadow-xl"
+            >
+              <div class="flex items-center justify-between gap-2 border-b border-edge px-4 py-3">
+                <span class="text-[13px] font-medium text-text">压缩预览</span>
+                <span class="text-[11px] text-faint">
+                  替换 {preview().replaced} 条 · 保留 {preview().kept} 条 · 约 {preview().prompt_tokens} tokens
+                </span>
+              </div>
+              <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-[13px] leading-5">
+                <Show
+                  when={preview().text.trim().length > 0}
+                  fallback={<span class="text-[12px] text-faint">摘要为空</span>}
+                >
+                  <MarkdownText text={preview().text} />
+                </Show>
+              </div>
+              <Show when={previewError()}>
+                <div class="border-t border-edge px-4 py-2 text-[12px] text-[#e5484d]">{previewError()}</div>
+              </Show>
+              <div class="flex items-center justify-end gap-2 border-t border-edge px-4 py-3">
+                <button
+                  type="button"
+                  class="rounded-[8px] border border-edge px-3 py-1 text-[12px] text-muted transition-colors hover:bg-raised disabled:opacity-40"
+                  disabled={previewBusy()}
+                  onClick={() => void discardCompactPreview()}
+                >
+                  丢弃
+                </button>
+                <button
+                  type="button"
+                  class="rounded-[8px] border border-accent/60 bg-accent/10 px-3 py-1 text-[12px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
+                  disabled={previewBusy()}
+                  onClick={() => void confirmCompactPreview()}
+                >
+                  {previewBusy() ? "处理中…" : "保留并应用"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      {/* 删除回合确认弹窗：确认后删除该提问及其后的整轮消息 */}
+      <Show when={deleteTurnTarget()}>
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete turn"
+            class="w-full max-w-[420px] overflow-hidden rounded-[12px] border border-edge bg-base shadow-xl"
+          >
+            <div class="border-b border-edge px-4 py-3 text-[13px] font-medium text-text">删除这一回合？</div>
+            <div class="px-4 py-3 text-[12px] leading-5 text-muted">
+              将删除该用户提问及其后的全部回复与工具调用记录，删除后无法恢复。
+            </div>
+            <Show when={deleteTurnError()}>
+              <div class="px-4 pb-2 text-[12px] text-[#e5484d]">{deleteTurnError()}</div>
+            </Show>
+            <div class="flex items-center justify-end gap-2 border-t border-edge px-4 py-3">
+              <button
+                type="button"
+                class="rounded-[8px] border border-edge px-3 py-1 text-[12px] text-muted transition-colors hover:bg-raised disabled:opacity-40"
+                disabled={deleteTurnBusy()}
+                onClick={() => setDeleteTurnTarget(undefined)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="rounded-[8px] border border-[#e5484d]/60 bg-[#e5484d]/10 px-3 py-1 text-[12px] font-medium text-[#e5484d] transition-colors hover:bg-[#e5484d]/20 disabled:opacity-40"
+                disabled={deleteTurnBusy()}
+                onClick={() => void confirmDeleteTurn()}
+              >
+                {deleteTurnBusy() ? "删除中…" : "删除"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Show>
 
       {/* 会话信息弹窗：固定遮罩层，打开时焦点进入弹窗 */}
       <Show when={infoOpen()}>

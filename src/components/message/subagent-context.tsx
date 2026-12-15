@@ -23,6 +23,8 @@ export interface SubagentStore {
   toolProgress: Accessor<Map<string, string>>
   /** 后台子 agent 的回执，按 label 索引：派发卡片据此判断跑完并展示答复 */
   reports: Accessor<Map<string, SubagentReportPartData>>
+  /** 后台子 agent 生命周期：按 label 记录最后一次信号（agent_send 重新唤醒 / 回执落地） */
+  lifecycle: Accessor<Map<string, "running" | "reported">>
   ensure: (sessionId: string) => void
 }
 

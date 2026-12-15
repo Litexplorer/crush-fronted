@@ -28,6 +28,7 @@ const SECTIONS: ShortcutSection[] = [
       { keys: ["前缀", "N"], description: "新建会话（追加标签）" },
       { keys: ["前缀", "G"], description: "列出已打开标签（可搜索）" },
       { keys: ["前缀", "Q"], description: "列出本会话提问（可搜索，Enter 跳转）" },
+      { keys: ["前缀", "S"], description: "全局搜索消息（跨会话，Enter 跳转定位）" },
       { keys: ["前缀", "M"], description: "列出模型并切换（可搜索）" },
       { keys: ["前缀", "U"], description: "压缩当前会话（折叠历史为摘要）" },
       { keys: ["前缀", "?"], description: "显示本说明" },

@@ -3,11 +3,12 @@
  * 核心流程：workspace SSE 单一 EventSource 封装 ——
  *           服务端 data: 行为双层信封 {type, payload:{type,payload}}（pubsub.Payload 外层、
  *           pubsub.Event 内层，见 internal/server/events.go wrapEvent），解包归一为
- *           {type, eventType, payload} 后广播给订阅者；断开时关闭原生自动重连，
- *           3 秒后自动重连一次，再失败保持 disconnected 由下次 ensureEvents 重建
+ *           {type, eventType, payload} 后广播给订阅者；terminal_call 事件交给终端宿主异步执行；
+ *           断开时关闭原生自动重连，3 秒后自动重连一次，再失败保持 disconnected 由下次 ensureEvents 重建
  */
 import { createSignal, type Accessor } from "solid-js"
 import { getClientId } from "./clientId"
+import { handleTerminalCall, type TerminalCall } from "./terminal-host"
 
 /** 连接状态：connecting 建连中 / connected 已建立 / disconnected 已断开 */
 export type ConnectionState = "connecting" | "connected" | "disconnected"
@@ -44,7 +45,7 @@ function open(wsId: string) {
     es.close()
     es = null
   }
-  const url = `/v1/workspaces/${encodeURIComponent(wsId)}/events?client_id=${encodeURIComponent(getClientId())}`
+  const url = `/v1/workspaces/${encodeURIComponent(wsId)}/events?client_id=${encodeURIComponent(getClientId())}&terminal_host=1`
   const source = new EventSource(url)
   es = source
 
@@ -68,6 +69,15 @@ function open(wsId: string) {
     const eventType = inner && typeof inner.type === "string" ? inner.type : ""
     const payload = inner && inner.payload !== undefined ? inner.payload : inner
     const event: WorkspaceEvent = { type: outer.type ?? "", eventType, payload }
+    // 终端调用：服务端经 SSE 转发 terminal_call，交给本地终端宿主异步执行（不阻塞广播）
+    if (outer.type === "terminal_call") {
+      const call = payload as Partial<TerminalCall> | null | undefined
+      const forOtherClient = typeof call?.client_id === "string" && call.client_id !== getClientId()
+      if (call && typeof call.id === "string" && typeof call.op === "string" && !forOtherClient) {
+        // 每个 call 独立 async 执行，不等待它完成，以免拖慢后续 SSE 事件
+        void handleTerminalCall(currentWsId ?? wsId, call as TerminalCall)
+      }
+    }
     for (const fn of listeners) fn(event)
   }
 

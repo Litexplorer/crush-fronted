@@ -487,9 +487,91 @@ export function requestCompact() {
 }
 
 /**
+ * 压缩预览请求（命令面板）：自增计数，由会话页监听后执行预览压缩
+ */
+const [previewCompactRequest, setPreviewCompactRequest] = createSignal(0)
+
+export { previewCompactRequest }
+
+/**
+ * requestPreviewCompact
+ * 参数：无
+ * 核心流程：自增请求计数通知会话页发起预览压缩；先取消前缀待命
+ */
+export function requestPreviewCompact() {
+  cancelPrefix()
+  setPreviewCompactRequest((prev) => prev + 1)
+}
+
+/**
+ * 恢复压缩请求（命令面板）：自增计数，由会话页监听后撤销最近一次压缩
+ */
+const [restoreCompactRequest, setRestoreCompactRequest] = createSignal(0)
+
+export { restoreCompactRequest }
+
+/**
+ * requestRestoreCompact
+ * 参数：无
+ * 核心流程：自增请求计数通知会话页撤销压缩；先取消前缀待命
+ */
+export function requestRestoreCompact() {
+  cancelPrefix()
+  setRestoreCompactRequest((prev) => prev + 1)
+}
+
+/** 跨会话消息搜索浮层：命令面板入口 */
+const [messageSearchDialogOpen, setMessageSearchDialogOpen] = createSignal(false)
+
+export { messageSearchDialogOpen }
+
+/**
+ * openMessageSearchDialog / closeMessageSearchDialog
+ * 参数：无
+ * 核心流程：打开时取消前缀待命，关闭由 Esc、选中结果或点遮罩触发
+ */
+export function openMessageSearchDialog() {
+  cancelPrefix()
+  setMessageSearchDialogOpen(true)
+}
+
+export function closeMessageSearchDialog() {
+  setMessageSearchDialogOpen(false)
+}
+
+/** 消息搜索跳转请求：会话页挂载/收到后定位到指定消息 */
+export interface MessageJumpRequest {
+  sessionId: string
+  messageId: string
+  nonce: number
+}
+
+const [messageJumpRequest, setMessageJumpRequest] = createSignal<MessageJumpRequest>()
+
+export { messageJumpRequest }
+
+/**
+ * requestMessageJump
+ * 参数：sessionId 目标会话；messageId 目标消息
+ * 核心流程：写入跳转请求（自增 nonce 保证同一条消息可重复触发），会话页消费后清除
+ */
+export function requestMessageJump(sessionId: string, messageId: string) {
+  setMessageJumpRequest((prev) => ({ sessionId, messageId, nonce: (prev?.nonce ?? 0) + 1 }))
+}
+
+/**
+ * consumeMessageJump
+ * 参数：无
+ * 核心流程：清除当前跳转请求，避免页面重建后重复定位
+ */
+export function consumeMessageJump() {
+  setMessageJumpRequest(undefined)
+}
+
+/**
  * runtimeOverlayOpen
  * 参数：无
- * 核心流程：判断是否有挡在页面上的全局浮层（命令面板 / 标签列表 / 快捷键说明 / 历史会话 / 模型列表）——
+ * 核心流程：判断是否有挡在页面上的全局浮层（命令面板 / 标签列表 / 快捷键说明 / 历史会话 / 模型列表 / 消息搜索）——
  *           这些浮层自己用方向键与字母键，标签栏快捷键必须让位
  */
 export function runtimeOverlayOpen(): boolean {
@@ -499,6 +581,7 @@ export function runtimeOverlayOpen(): boolean {
     shortcutHelpOpen() ||
     historyDialogOpen() ||
     questionDialogOpen() ||
-    modelDialogOpen()
+    modelDialogOpen() ||
+    messageSearchDialogOpen()
   )
 }

@@ -14,6 +14,7 @@ import {
   closeSessionTab,
   ensureSessionTab,
   openModelDialog,
+  openMessageSearchDialog,
   openQuestionDialog,
   openSessions,
   openShortcutHelp,
@@ -351,12 +352,13 @@ export default function Titlebar() {
   onMount(() => onCleanup(() => stripObserver?.disconnect()))
 
   onMount(() => {
-    // 全局快捷键：Ctrl+B 当前缀，之后单独按 ←/→ 组内切换、Shift+←/→ 按项目跳组（挂在 document 上）
-    document.addEventListener("keydown", handlePrefixShortcut)
-    document.addEventListener("keydown", handleTabShortcut)
+    // 全局快捷键：Ctrl+B 当前缀，之后按字母键或方向键执行对应动作；
+    // 挂在 window 捕获阶段并阻止后续传播，抢在 SurfingKeys 等页面级插件之前消费按键
+    window.addEventListener("keydown", handlePrefixShortcut, true)
+    window.addEventListener("keydown", handleTabShortcut, true)
     onCleanup(() => {
-      document.removeEventListener("keydown", handlePrefixShortcut)
-      document.removeEventListener("keydown", handleTabShortcut)
+      window.removeEventListener("keydown", handlePrefixShortcut, true)
+      window.removeEventListener("keydown", handleTabShortcut, true)
     })
   })
 
@@ -490,9 +492,10 @@ export default function Titlebar() {
    * handlePrefixShortcut
    * 参数：event 全局键盘事件
    * 核心流程：Ctrl/Cmd+B 进入「前缀待命」（输入框里同样生效，先 preventDefault 挡掉加粗等默认行为）；
-   *           待命期间按 N 新建会话、G 打开标签列表、Q 看本会话提问、M 切模型、U 压缩会话、? 看快捷键、
-   *           按本轴方向键切换标签，
-   *           其余按键（含另一根轴的方向键）立即退出待命
+   *           待命期间按 N 新建会话、G 打开标签列表、Q 看本会话提问、S 全局搜索消息、M 切模型、U 压缩会话、
+   *           ? 看快捷键、按本轴方向键切换标签，
+   *           其余按键（含另一根轴的方向键）立即退出待命；
+   *           window 捕获阶段消费并 stopImmediatePropagation，避免 SurfingKeys 等插件抢走单键
    */
   function handlePrefixShortcut(event: KeyboardEvent) {
     if (event.isComposing) return
@@ -503,6 +506,7 @@ export default function Titlebar() {
     }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       armPrefix()
       return
     }
@@ -512,6 +516,7 @@ export default function Titlebar() {
     // 前缀 + N：新建会话（追加标签，替换当前标签仍走 Ctrl+Shift+N）
     if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       void handleNewSession(false)
       return
@@ -519,6 +524,7 @@ export default function Titlebar() {
     // 前缀 + G：按项目分组列出已打开的标签，可搜索
     if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === "g") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       openTabSwitcher()
       return
@@ -526,13 +532,24 @@ export default function Titlebar() {
     // 前缀 + Q：列出本会话的提问（可搜索，Enter 跳转）
     if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === "q") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       openQuestionDialog()
+      return
+    }
+    // 前缀 + S：跨会话消息搜索（捕获阶段消费并阻止 SurfingKeys 等插件处理该单键；
+    // 同时接受 Ctrl/Cmd+S，作为焦点不在输入框时被插件抢键的兜底）
+    if (!event.altKey && event.key.toLowerCase() === "s") {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      consumePrefix()
+      openMessageSearchDialog()
       return
     }
     // 前缀 + M：列出当前工作区的全部模型并切换
     if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       openModelDialog()
       return
@@ -540,6 +557,7 @@ export default function Titlebar() {
     // 前缀 + U：压缩当前会话（交给会话页执行，这里只广播请求）
     if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === "u") {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       requestCompact()
       return
@@ -547,6 +565,7 @@ export default function Titlebar() {
     // 前缀 + ?：快捷键说明（Shift+/ 与 ? 都接受）
     if (event.key === "?" || (event.shiftKey && event.key === "/")) {
       event.preventDefault()
+      event.stopImmediatePropagation()
       consumePrefix()
       openShortcutHelp()
       return
@@ -572,6 +591,7 @@ export default function Titlebar() {
     // 必须以前缀（Ctrl+B）开头：否则会和编辑态的方向键抢
     if (!consumePrefix()) return
     event.preventDefault()
+    event.stopImmediatePropagation()
     const delta: 1 | -1 = event.key === nextKey ? 1 : -1
     // 带 Shift：按项目分组跳（相邻项目的第一个标签）；不带 Shift：组内线性切换
     if (event.shiftKey) {
@@ -1185,7 +1205,7 @@ export default function Titlebar() {
         <Show when={prefixActive()}>
           <span
             role="status"
-            aria-label="Prefix active, press arrow key to switch tabs or N to create a session"
+            aria-label="Prefix active, press S to search messages, arrow key to switch tabs or N to create a session"
             class="flex shrink-0 items-center gap-1 rounded-[6px] border border-edge bg-raised px-1.5 py-0.5 text-[10px] text-muted max-md:hidden"
           >
             <kbd class="font-sans text-accent">Ctrl+B</kbd>
@@ -1200,6 +1220,9 @@ export default function Titlebar() {
             <span class="text-faint" aria-hidden="true">·</span>
             <kbd class="font-sans text-text">Q</kbd>
             <span class="text-faint">提问</span>
+            <span class="text-faint" aria-hidden="true">·</span>
+            <kbd class="font-sans text-text">S</kbd>
+            <span class="text-faint">搜索</span>
             <span class="text-faint" aria-hidden="true">·</span>
             <kbd class="font-sans text-text">M</kbd>
             <span class="text-faint">模型</span>

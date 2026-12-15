@@ -115,6 +115,11 @@ export default function SubagentCard(props: SubagentCardProps) {
     const label = meta().label
     return label ? store?.reports().get(label) : undefined
   })
+  // 生命周期：agent_send 重新唤醒会让旧回执留在历史里，需要以 label 的最后信号为准
+  const lifecycle = () => {
+    const label = meta().label
+    return label ? store?.lifecycle().get(label) : undefined
+  }
   const childSettled = () => {
     const list = childMessages()
     const last = list[list.length - 1]
@@ -126,6 +131,8 @@ export default function SubagentCard(props: SubagentCardProps) {
   const running = () => {
     if (props.result?.is_error === true) return false
     if (!dispatch()) return !props.result
+    if (lifecycle() === "running") return true
+    if (lifecycle() === "reported") return false
     return !report() && !childSettled()
   }
   const failed = () => props.result?.is_error === true || report()?.failed === true
@@ -220,6 +227,14 @@ export default function SubagentCard(props: SubagentCardProps) {
   // 首次展开：按 child session id 拉取历史；实时运行中则先由 SSE 事件填充
   createEffect(() => {
     if (!isOpen()) return
+    const childId = id()
+    if (childId) store?.ensure(childId)
+  })
+
+  // 后台派发运行中（含 agent_send 重新唤醒）：不必等用户展开，先拉取子会话并登记 id，
+  // 后续子会话 SSE 才能实时刷新卡片头部的 Running 与当前步骤
+  createEffect(() => {
+    if (!dispatch() || !running()) return
     const childId = id()
     if (childId) store?.ensure(childId)
   })

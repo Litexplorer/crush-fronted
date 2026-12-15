@@ -8,7 +8,7 @@
  *           listMessages   GET  /workspaces/{id}/sessions/{sid}/messages
  *           listMessagesPage 同接口的 limit/before 分页版（X-Has-More 标记还有更早历史）
  */
-import { httpGet, httpGetResult, httpPost, httpPut } from "./http"
+import { httpDelete, httpGet, httpGetResult, httpPost, httpPut } from "./http"
 
 /**
  * COMPACT_TIMEOUT_MS
@@ -178,5 +178,81 @@ export async function summarizeSession(wsId: string, sid: string): Promise<void>
     {},
     // 压缩要把整段会话重新喂给大模型，线上实测 29~46s，默认 20s 必然误报「请求超时」
     { timeoutMs: COMPACT_TIMEOUT_MS },
+  )
+}
+
+/** 对应 proto.SummarizePreview：预览压缩产出但尚未采纳的 checkpoint */
+export interface SummarizePreview {
+  checkpoint_id: string
+  cut_id?: string
+  text: string
+  replaced: number
+  kept: number
+  prompt_tokens: number
+  decay_budget?: number
+}
+
+/**
+ * previewSummarizeSession
+ * 参数：wsId workspace ID；sid 会话 ID；instructions 可选侧重说明
+ * 核心流程：POST /agent/sessions/{sid}/summarize/preview 生成 checkpoint 但不采纳，
+ *           返回预览（摘要文本与替换/保留条数），会话历史保持不变
+ */
+export async function previewSummarizeSession(
+  wsId: string,
+  sid: string,
+  instructions = "",
+): Promise<SummarizePreview> {
+  return httpPost<SummarizePreview>(
+    `/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/summarize/preview`,
+    { instructions },
+    { timeoutMs: COMPACT_TIMEOUT_MS },
+  )
+}
+
+/**
+ * acceptSummarizePreview
+ * 参数：wsId workspace ID；sid 会话 ID；preview 预览接口原样返回的对象
+ * 核心流程：POST .../summarize/preview/accept 采纳 checkpoint，服务端据此折叠历史
+ */
+export async function acceptSummarizePreview(wsId: string, sid: string, preview: SummarizePreview): Promise<void> {
+  await httpPost(
+    `/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/summarize/preview/accept`,
+    preview,
+    { timeoutMs: COMPACT_TIMEOUT_MS },
+  )
+}
+
+/**
+ * discardSummarizePreview
+ * 参数：wsId workspace ID；sid 会话 ID；checkpointId 预览生成的 checkpoint ID
+ * 核心流程：DELETE .../summarize/preview/{cid} 丢弃预览，会话保持原样
+ */
+export async function discardSummarizePreview(wsId: string, sid: string, checkpointId: string): Promise<void> {
+  await httpDelete(
+    `/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/summarize/preview/${encodeURIComponent(checkpointId)}`,
+  )
+}
+
+/**
+ * restoreSummarizeSession
+ * 参数：wsId workspace ID；sid 会话 ID
+ * 核心流程：DELETE .../summarize 撤销最近一次压缩，恢复被摘要替换的消息
+ */
+export async function restoreSummarizeSession(wsId: string, sid: string): Promise<void> {
+  await httpDelete(
+    `/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/summarize`,
+  )
+}
+
+/**
+ * deleteTurn
+ * 参数：wsId workspace ID；sid 会话 ID；anchorMessageId 回合内任意一条消息 ID
+ * 核心流程：DELETE /agent/sessions/{sid}/messages/{mid} 删除包含锚点消息的整个用户回合，
+ *           被删消息经 SSE deleted 事件从时间线移除
+ */
+export async function deleteTurn(wsId: string, sid: string, anchorMessageId: string): Promise<void> {
+  await httpDelete(
+    `/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/messages/${encodeURIComponent(anchorMessageId)}`,
   )
 }

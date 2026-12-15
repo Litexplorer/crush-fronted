@@ -9,6 +9,7 @@
  *           额外挂几个全局浮层：右下角完成通知、Ctrl+K 命令面板、标签列表、历史会话、本会话提问、模型列表、快捷键说明
  */
 import { onCleanup, onMount, type ParentProps } from "solid-js"
+import { useNavigate } from "@solidjs/router"
 import Titlebar from "./components/titlebar"
 import ServerBanner from "./components/server-banner"
 import MascotDock from "./components/mascot-dock"
@@ -18,7 +19,21 @@ import HistoryDialog from "./components/history-dialog"
 import QuestionDialog from "./components/question-dialog"
 import ModelDialog from "./components/model-dialog"
 import ShortcutHelp from "./components/shortcut-help"
-import { closeCommandPalette, commandPaletteOpen, tabsCollapsed, tabsOrientation, toggleCommandPalette } from "./lib/ui-store"
+import MessageSearchDialog from "./components/message-search-dialog"
+import {
+  closeCommandPalette,
+  closeMessageSearchDialog,
+  commandPaletteOpen,
+  ensureSessionTab,
+  messageSearchDialogOpen,
+  openSessions,
+  requestMessageJump,
+  tabsCollapsed,
+  tabsOrientation,
+  toggleCommandPalette,
+} from "./lib/ui-store"
+import { ensureLiveWorkspace, sessionUrl } from "./lib/session-actions"
+import { selectedWorkspace } from "./lib/workspace-store"
 import { isMobile } from "./lib/viewport"
 import { startServerStatusPolling } from "./lib/server-status"
 import { startMascotReports, stopMascotReports } from "./lib/mascot-report"
@@ -26,6 +41,32 @@ import { startMascotReports, stopMascotReports } from "./lib/mascot-report"
 export default function App(props: ParentProps) {
   // 纵向标签栏固定占 196px 宽，窄屏会把内容区压没，移动端一律按横向排布
   const vertical = () => tabsOrientation() === "vertical" && !isMobile()
+  const navigate = useNavigate()
+
+  /**
+   * openSearchResult
+   * 参数：sessionId 命中消息所属会话；messageId 命中消息 ID；title 会话标题
+   * 核心流程：关闭搜索浮层 → 按当前工作区登记并激活会话标签 → 写入跳转请求（会话页据此滚动定位）
+   *           → 跳转会话页；跳转请求先于导航写入，会话页挂载时即可消费
+   */
+  async function openSearchResult(sessionId: string, messageId: string, title: string) {
+    closeMessageSearchDialog()
+    const ws = selectedWorkspace()
+    // 直连会话链接时选中工作区可能为空：退回路由里的 workspace id 与标签记录的项目路径
+    const route = /^\/w\/([^/?#]+)/.exec(window.location.pathname)
+    const routeWsId = route ? decodeURIComponent(route[1]) : ""
+    const fallbackId = ws?.id ?? routeWsId
+    if (!fallbackId) return
+    const existingPath =
+      ws?.id === fallbackId ? ws.path : openSessions().find((item) => item.workspaceId === fallbackId)?.projectPath
+    const path = ws?.id === fallbackId ? ws.path : existingPath
+    const wsId = await ensureLiveWorkspace(path, fallbackId)
+    if (!wsId) return
+    const tab = { id: sessionId, title, workspaceId: wsId, projectPath: path }
+    ensureSessionTab(tab)
+    requestMessageJump(sessionId, messageId)
+    navigate(sessionUrl(tab))
+  }
 
   onMount(() => {
     // 启动全局服务端状态轮询：顶栏圆点与顶部提示条共用同一份状态
@@ -82,6 +123,12 @@ export default function App(props: ParentProps) {
       <QuestionDialog />
       {/* 模型列表：前缀 + M，可搜索切换当前工作区模型 */}
       <ModelDialog />
+      {/* 跨会话消息搜索：命令面板入口 */}
+      <MessageSearchDialog
+        open={messageSearchDialogOpen()}
+        onClose={closeMessageSearchDialog}
+        onOpenResult={(sessionId, messageId, title) => void openSearchResult(sessionId, messageId, title)}
+      />
       <ShortcutHelp />
     </div>
   )

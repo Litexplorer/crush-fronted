@@ -66,3 +66,29 @@ export async function getSkip(wsId: string): Promise<boolean> {
 export async function setSkip(wsId: string, skip: boolean): Promise<void> {
   await httpPost(`/workspaces/${encodeURIComponent(wsId)}/permissions/skip`, { skip })
 }
+
+/** 对应 proto.WorkspacePermissionMode：normal 逐次询问 / yolo 不问但拦危险命令 / sysadmin 全放行 */
+export type PermissionMode = "normal" | "yolo" | "sysadmin"
+
+/**
+ * getPermissionMode
+ * 参数：wsId workspace ID
+ * 核心流程：GET /permissions/mode（handleGetWorkspacePermissionsMode），返回当前权限模式
+ */
+export async function getPermissionMode(wsId: string): Promise<PermissionMode> {
+  const data = await httpGet<{ mode?: PermissionMode }>(
+    `/workspaces/${encodeURIComponent(wsId)}/permissions/mode`,
+  )
+  const mode = data.mode
+  return mode === "yolo" || mode === "sysadmin" ? mode : "normal"
+}
+
+/**
+ * setPermissionMode
+ * 参数：wsId workspace ID；mode 目标权限模式
+ * 核心流程：POST /permissions/mode（handlePostWorkspacePermissionsMode），成功无响应体；
+ *           模式变更同时经 SSE permission_mode_changed 广播给其他客户端
+ */
+export async function setPermissionMode(wsId: string, mode: PermissionMode): Promise<void> {
+  await httpPost(`/workspaces/${encodeURIComponent(wsId)}/permissions/mode`, { mode })
+}

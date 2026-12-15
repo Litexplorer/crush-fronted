@@ -126,3 +126,35 @@ export async function setCurrentSession(wsId: string, sid: string | null): Promi
     session_id: sid ?? "",
   })
 }
+
+/** 对应 proto.AgentInfo：除就绪/忙碌/模型外还带当前活跃 agent（coder / plan） */
+export interface AgentInfoFull extends AgentInfo {
+  main_agent?: string
+}
+
+/**
+ * getAgentFull
+ * 参数：wsId workspace ID
+ * 核心流程：GET /agent，连同 main_agent 字段一起返回，供模式开关判断当前是否 plan
+ */
+export async function getAgentFull(wsId: string): Promise<AgentInfoFull> {
+  return httpGet<AgentInfoFull>(`/workspaces/${encodeURIComponent(wsId)}/agent`)
+}
+
+/**
+ * setMainAgent
+ * 参数：wsId workspace ID；agentId "coder" 或 "plan"
+ * 核心流程：POST /agent/main 切换工作区活跃 agent；agent 运行中后端返回 409
+ */
+export async function setMainAgent(wsId: string, agentId: "coder" | "plan"): Promise<void> {
+  await httpPost(`/workspaces/${encodeURIComponent(wsId)}/agent/main`, { agent_id: agentId })
+}
+
+/**
+ * updateAgent
+ * 参数：wsId workspace ID
+ * 核心流程：POST /agent/update 按新活跃 agent 重新加载模型配置（切换 plan/coder 后调用）
+ */
+export async function updateAgent(wsId: string): Promise<void> {
+  await httpPost(`/workspaces/${encodeURIComponent(wsId)}/agent/update`, {})
+}
