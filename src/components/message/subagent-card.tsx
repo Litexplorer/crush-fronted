@@ -196,6 +196,27 @@ export default function SubagentCard(props: SubagentCardProps) {
     return items
   })
 
+  // 子会话的 user 消息：跳过最初派发的 prompt，其余为用户通过 agent_send 追加的追问
+  const followUps = createMemo(() => {
+    const items: Array<{ id: string; text: string }> = []
+    let skippedInitial = false
+    for (const message of childMessages()) {
+      if (message.role !== "user" || message.is_summary_message) continue
+      const text = message.parts
+        .filter((part) => part.type === "text")
+        .map(partText)
+        .join("")
+        .trim()
+      if (!text) continue
+      if (!skippedInitial) {
+        skippedInitial = true
+        continue
+      }
+      items.push({ id: message.id || `follow-up-${items.length}`, text })
+    }
+    return items
+  })
+
   const currentStep = createMemo(() => {
     const items = activities()
     const last = items[items.length - 1]
@@ -325,6 +346,21 @@ export default function SubagentCard(props: SubagentCardProps) {
             <section>
               <div class="mb-1 text-[10px] font-semibold tracking-wide text-faint uppercase">Task</div>
               <ClampedMarkdown text={prompt()} tone="muted" />
+            </section>
+          </Show>
+
+          <Show when={followUps().length > 0}>
+            <section class="mt-3">
+              <div class="mb-1 text-[10px] font-semibold tracking-wide text-faint uppercase">Follow-up</div>
+              <div class="flex flex-col gap-1.5">
+                <Index each={followUps()}>
+                  {(followUp) => (
+                    <div class="rounded-[6px] border-l-2 border-accent/60 bg-raised/40 px-2.5 py-2 text-[11px] leading-5 text-text">
+                      <ClampedMarkdown text={followUp().text} lines={8} tone="text" />
+                    </div>
+                  )}
+                </Index>
+              </div>
             </section>
           </Show>
 

@@ -13,6 +13,7 @@ import { childSessionId, parseSubagentMeta, parseSubagentPrompt, subagentRunStat
 import { SubagentProvider, type SubagentStore } from "./subagent-context"
 import SubagentCard from "./subagent-card"
 import {
+  MessageItem,
   isSubagentCall,
   type TimelineMessage,
   type ToolCallPartData,
@@ -376,6 +377,7 @@ export default function SubagentOverviewDock(props: {
 }) {
   const [collapsed, setCollapsed] = createSignal(readCollapsed())
   const [selectedKey, setSelectedKey] = createSignal<string>()
+  const [detailView, setDetailView] = createSignal<"summary" | "transcript">("summary")
   const [dismissed, setDismissed] = createSignal<Set<string>>(readDismissed(props.sessionId))
 
   const items = createMemo(() => collectSubagentOverviewItems(props.messages(), props.store))
@@ -399,6 +401,19 @@ export default function SubagentOverviewDock(props: {
     if (!key) return undefined
     return itemsByKey().get(key)
   })
+  const selectedChildMessages = createMemo(() => {
+    const childId = selected()?.childId
+    if (!childId) return []
+    return props.store.messages()[childId] ?? []
+  })
+  const selectedChildLoading = createMemo(() => {
+    const childId = selected()?.childId
+    return childId ? props.store.loading()[childId] === true : false
+  })
+  const selectedChildError = createMemo(() => {
+    const childId = selected()?.childId
+    return childId ? props.store.errors()[childId] : undefined
+  })
 
   const runningCount = createMemo(() => visibleItems().filter((item) => item.status === "running").length)
   const failedCount = createMemo(() => visibleItems().filter((item) => item.status === "failed").length)
@@ -411,6 +426,7 @@ export default function SubagentOverviewDock(props: {
       (sessionId) => {
         setDismissed(readDismissed(sessionId))
         setSelectedKey(undefined)
+        setDetailView("summary")
       },
       { defer: true },
     ),
@@ -434,6 +450,18 @@ export default function SubagentOverviewDock(props: {
    */
   function closeDetail() {
     setSelectedKey(undefined)
+  }
+
+  /**
+   * openDetail
+   * 参数：key 子 agent 总览条目 key
+   * 核心流程：拉起详情抽屉、默认回到摘要视图并确保子会话已开始加载
+   */
+  function openDetail(key: string) {
+    const item = itemsByKey().get(key)
+    if (item?.childId) props.store.ensure(item.childId)
+    setDetailView("summary")
+    setSelectedKey(key)
   }
 
   /**
@@ -533,7 +561,7 @@ export default function SubagentOverviewDock(props: {
                     {(key) => (
                       <SubagentOverviewRow
                         item={() => itemsByKey().get(key)}
-                        onOpen={() => setSelectedKey(key)}
+                        onOpen={() => openDetail(key)}
                       />
                     )}
                   </For>
@@ -590,14 +618,78 @@ export default function SubagentOverviewDock(props: {
                     </svg>
                   </button>
                 </div>
+                <div class="flex shrink-0 items-center justify-between gap-2 border-b border-edge px-4 py-2">
+                  <div class="flex items-center gap-1 rounded-[6px] border border-edge bg-raised/40 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      class="rounded-[4px] px-2 py-0.5 transition-colors"
+                      classList={{
+                        "bg-raised text-text": detailView() === "summary",
+                        "text-faint hover:text-text": detailView() !== "summary",
+                      }}
+                      onClick={() => setDetailView("summary")}
+                    >
+                      摘要
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-[4px] px-2 py-0.5 transition-colors"
+                      classList={{
+                        "bg-raised text-text": detailView() === "transcript",
+                        "text-faint hover:text-text": detailView() !== "transcript",
+                      }}
+                      onClick={() => {
+                        if (item().childId) props.store.ensure(item().childId)
+                        setDetailView("transcript")
+                      }}
+                    >
+                      完整对话
+                    </button>
+                  </div>
+                  <Show when={detailView() === "transcript" && selectedChildMessages().length > 0}>
+                    <span class="text-[10px] text-faint">{selectedChildMessages().length} 条消息</span>
+                  </Show>
+                </div>
                 <div class="min-h-0 flex-1 overflow-y-auto p-3">
-                  <SubagentCard
-                    messageId={item().messageId}
-                    toolCall={item().toolCall}
-                    result={item().result}
-                    open={true}
-                    embedded={true}
-                  />
+                  <Show
+                    when={detailView() === "summary"}
+                    fallback={
+                      <div class="flex flex-col gap-3">
+                        <Show when={selectedChildError()}>
+                          <div class="text-[11px] leading-4 text-[#e5484d]">{selectedChildError()}</div>
+                        </Show>
+                        <Show when={selectedChildLoading() && selectedChildMessages().length === 0}>
+                          <div class="text-[11px] leading-4 text-faint">Loading sub-agent conversation…</div>
+                        </Show>
+                        <Show
+                          when={
+                            !selectedChildLoading() &&
+                            !selectedChildError() &&
+                            selectedChildMessages().length === 0
+                          }
+                        >
+                          <div class="text-[11px] leading-4 text-faint">
+                            {item().status === "running" ? "Waiting for sub-agent…" : "No messages"}
+                          </div>
+                        </Show>
+                        <For each={selectedChildMessages()}>
+                          {(message) => (
+                            <div class="min-w-0">
+                              <MessageItem message={message} />
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    }
+                  >
+                    <SubagentCard
+                      messageId={item().messageId}
+                      toolCall={item().toolCall}
+                      result={item().result}
+                      open={true}
+                      embedded={true}
+                    />
+                  </Show>
                 </div>
               </div>
             </div>

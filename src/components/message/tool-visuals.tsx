@@ -147,7 +147,14 @@ export function toolSummary(name: string, inputRaw: string | undefined): string 
   // agent_send / agent_status / agent_stop：头部标出寻址用的子 agent 名字
   if (lower === "agent_send" || lower === "agent_status" || lower === "agent_stop") {
     const target = input.label ?? input.name ?? input.task_id
-    if (typeof target === "string" && target.trim()) return truncate(target.trim(), 80)
+    if (typeof target === "string" && target.trim()) {
+      const targetLabel = truncate(target.trim(), lower === "agent_send" ? 42 : 80)
+      if (lower === "agent_send" && typeof input.message === "string") {
+        const message = input.message.replace(/\s+/g, " ").trim()
+        if (message) return `${targetLabel} · ${truncate(message, 64)}`
+      }
+      return targetLabel
+    }
   }
   // MCP：参数已在卡片内常显，头部只标出服务名与工具名，不再回退原始 JSON
   if (isMcpTool(name)) return truncate(mcpToolName(name), 80)
