@@ -46,6 +46,7 @@ import { buildJobOutputGroups } from "../components/message/job-output"
 import { InlineTitle } from "../components/inline-title"
 import RunningIndicator from "../components/message/running-indicator"
 import { SubagentProvider, type SubagentStore } from "../components/message/subagent-context"
+import SubagentOverviewDock from "../components/message/subagent-overview-dock"
 import type { SubagentReportPartData } from "../lib/subagents"
 import FileMention from "../components/file-mention"
 import HashMention from "../components/hash-mention"
@@ -454,6 +455,8 @@ export default function Session() {
   const knownSubagentIds = new Set<string>()
   const loadedSubagents = new Set<string>()
   const loadingSubagents = new Set<string>()
+  const forgottenSubagents = new Set<string>()
+  const subagentVersions = new Map<string, number>()
   let subagentEpoch = 0
 
   // 问答索引：active 标记当前选中问句（长期），highlight 仅用于消息短暂高亮
@@ -952,14 +955,17 @@ export default function Session() {
    */
   async function ensureSubagentLoaded(sessionId: string) {
     if (!sessionId) return
+    // 显式加载（展开卡片或运行中刷新）会解除清理标记，重新允许 SSE 自动填充
+    forgottenSubagents.delete(sessionId)
     knownSubagentIds.add(sessionId)
     if (loadedSubagents.has(sessionId) || loadingSubagents.has(sessionId)) return
     const epoch = subagentEpoch
+    const version = subagentVersions.get(sessionId) ?? 0
     loadingSubagents.add(sessionId)
     setSubagentLoading((prev) => ({ ...prev, [sessionId]: true }))
     try {
       const snapshot = await loadSubagent(params.workspaceId, sessionId)
-      if (epoch !== subagentEpoch) return
+      if (epoch !== subagentEpoch || version !== (subagentVersions.get(sessionId) ?? 0)) return
       setSubagentSession(snapshot.session)
       mergeSubagentMessages(sessionId, snapshot.messages)
       for (const message of snapshot.messages) registerAgentCalls(message)
@@ -971,7 +977,7 @@ export default function Session() {
         return next
       })
     } catch (err) {
-      if (epoch !== subagentEpoch) return
+      if (epoch !== subagentEpoch || version !== (subagentVersions.get(sessionId) ?? 0)) return
       const error = err as ApiError
       // agent 刚启动时子会话可能尚未落库，等 SSE 第一条消息后再重试
       if (error?.status !== 404) {
@@ -981,7 +987,7 @@ export default function Session() {
         }))
       }
     } finally {
-      if (epoch === subagentEpoch) {
+      if (epoch === subagentEpoch && version === (subagentVersions.get(sessionId) ?? 0)) {
         loadingSubagents.delete(sessionId)
         setSubagentLoading((prev) => {
           if (!(sessionId in prev)) return prev
@@ -994,6 +1000,45 @@ export default function Session() {
   }
 
   /**
+   * forgetSubagent
+   * 参数：sessionId 子会话 ID
+   * 核心流程：移除该子会话的登记、已加载标记与前端消息/会话/错误缓存；
+   *           只影响当前页面内存，服务端历史保持不变
+   */
+  function forgetSubagent(sessionId: string) {
+    if (!sessionId) return
+    subagentVersions.set(sessionId, (subagentVersions.get(sessionId) ?? 0) + 1)
+    forgottenSubagents.add(sessionId)
+    knownSubagentIds.delete(sessionId)
+    loadedSubagents.delete(sessionId)
+    loadingSubagents.delete(sessionId)
+    setSubagentMessages((prev) => {
+      if (!(sessionId in prev)) return prev
+      const next = { ...prev }
+      delete next[sessionId]
+      return next
+    })
+    setSubagentSessions((prev) => {
+      if (!(sessionId in prev)) return prev
+      const next = { ...prev }
+      delete next[sessionId]
+      return next
+    })
+    setSubagentLoading((prev) => {
+      if (!(sessionId in prev)) return prev
+      const next = { ...prev }
+      delete next[sessionId]
+      return next
+    })
+    setSubagentErrors((prev) => {
+      if (!(sessionId in prev)) return prev
+      const next = { ...prev }
+      delete next[sessionId]
+      return next
+    })
+  }
+
+  /**
    * resetSubagents
    * 核心流程：切换会话/workspace 时清空子会话缓存与登记，防止旧卡片串台
    */
@@ -1002,6 +1047,8 @@ export default function Session() {
     knownSubagentIds.clear()
     loadedSubagents.clear()
     loadingSubagents.clear()
+    forgottenSubagents.clear()
+    subagentVersions.clear()
     setSubagentMessages({})
     setSubagentSessions({})
     setSubagentLoading({})
@@ -1050,6 +1097,7 @@ export default function Session() {
       for (const part of message.parts) {
         if (part.type !== "sub_agent_report") continue
         const data = (part.data ?? {}) as SubagentReportPartData
+        if (data.job) continue
         if (data.label) map.set(data.label, data)
       }
     }
@@ -1064,16 +1112,21 @@ export default function Session() {
    */
   const subagentLifecycle = createMemo(() => {
     const map = new Map<string, "running" | "reported">()
+    const results = toolResults()
     for (const message of messages()) {
       for (const part of message.parts) {
         if (part.type === "sub_agent_report") {
           const data = (part.data ?? {}) as SubagentReportPartData
+          if (data.job) continue
           if (data.label) map.set(data.label, "reported")
           continue
         }
         if (part.type !== "tool_call") continue
         const call = (part.data ?? {}) as ToolCallPartData
         if (call.name !== "agent_send" || !call.input) continue
+        // 失败的 agent_send 不会重新唤醒子 agent，不能让旧回执状态被改成 running
+        const result = call.id ? results.get(call.id) : undefined
+        if (!result || result.is_error === true) continue
         try {
           const input = JSON.parse(call.input) as { label?: unknown }
           if (typeof input.label === "string" && input.label.trim()) map.set(input.label.trim(), "running")
@@ -1097,6 +1150,7 @@ export default function Session() {
     reports: subagentReports,
     lifecycle: subagentLifecycle,
     ensure: (sessionId) => void ensureSubagentLoaded(sessionId),
+    forget: forgetSubagent,
   }
 
   /**
@@ -1589,8 +1643,11 @@ export default function Session() {
         if (ev.eventType === "created" || ev.eventType === "updated") {
           registerAgentCalls(msg)
           mergeSubagentMessages(msg.session_id, [msg])
-          // 首次实时事件到达：补一次子会话元数据，拿到标题/token/耗时
-          if (!loadedSubagents.has(msg.session_id)) void ensureSubagentLoaded(msg.session_id)
+          // 首次实时事件到达：补一次子会话元数据，拿到标题/token/耗时；
+          // 已清理的子会话等显式展开或重新运行再加载
+          if (!loadedSubagents.has(msg.session_id) && !forgottenSubagents.has(msg.session_id)) {
+            void ensureSubagentLoaded(msg.session_id)
+          }
         }
         return
       }
@@ -1661,7 +1718,7 @@ export default function Session() {
     }
     if (ev.type === "question_batch_request") {
       const req = ev.payload as QuestionRequest | null
-      if (!req?.id || req.session_id !== sid) return
+      if (!req?.id || (req.session_id !== sid && !knownSubagentIds.has(req.session_id))) return
       setQuestionQueue((prev) => (prev.some((p) => p.id === req.id) ? prev : [...prev, req]))
       return
     }
@@ -2578,7 +2635,7 @@ export default function Session() {
   return (
     <div class="m-1 flex min-h-0 min-w-0 flex-1 flex-row gap-2 overflow-hidden md:m-2">
       {/* 左栏：会话内容（header + 消息区 + 输入区），保持原单栏结构 */}
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] bg-base">
+      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] bg-base">
       {/* SessionHeader：返回首页 + 会话标题 + SSE 状态点 + 面板切换按钮 */}
       <header class="flex h-12 shrink-0 items-center gap-1.5 border-b border-edge px-2">
         <button
@@ -2676,6 +2733,9 @@ export default function Session() {
           </button>
         </div>
       </header>
+
+      {/* 子 agent 总览：当前会话出现子 agent 时在内容区右上角悬浮展示，点击打开详情抽屉 */}
+      <SubagentOverviewDock sessionId={params.sessionId} messages={messages} store={subagentStore} />
 
       <Show when={state() !== "error"} fallback={
         <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">

@@ -1,6 +1,6 @@
 /**
  * subagent-context.tsx
- * 核心流程：子 agent 数据的只读上下文 ——
+ * 核心流程：子 agent 数据的共享上下文 ——
  *           会话页持有子会话消息/会话信息/加载态/跨消息工具结果/后台回执，
  *           时间线里的 SubagentCard 按 child session id 或 label 读取，避免逐层传 props
  */
@@ -26,6 +26,8 @@ export interface SubagentStore {
   /** 后台子 agent 生命周期：按 label 记录最后一次信号（agent_send 重新唤醒 / 回执落地） */
   lifecycle: Accessor<Map<string, "running" | "reported">>
   ensure: (sessionId: string) => void
+  /** 清理指定子会话的前端缓存，不影响服务端历史 */
+  forget: (sessionId: string) => void
 }
 
 const SubagentContext = createContext<SubagentStore>()

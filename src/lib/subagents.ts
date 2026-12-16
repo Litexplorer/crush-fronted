@@ -20,6 +20,8 @@ export interface SubagentMeta {
   label?: string
   /** 实际运行的模型展示名，agent_dispatch 用 run_model 汇报 */
   run_model?: string
+  /** 阻塞式 agent 超时后自动转后台时，tool_result.metadata 携带 backgrounded=true */
+  backgrounded?: boolean
 }
 
 /**
@@ -32,11 +34,45 @@ export interface SubagentReportPartData {
   output?: string
   failed?: boolean
   model?: string
+  /** 后台 shell job 回执也复用该分片类型；非空表示 job 回执，不是子 agent 回执 */
+  job?: string
 }
 
 export interface SubagentSnapshot {
   session: Session
   messages: SessionMessage[]
+}
+
+export interface SubagentRunState {
+  settled: boolean
+  failed: boolean
+}
+
+/**
+ * subagentRunState
+ * 参数：messages 子会话消息列表
+ * 核心流程：从后往前找最后一条非摘要消息 → assistant 的 finish reason 为 tool_use 或缺少 finish
+ *           时仍在运行；最后一条是 tool/user 等消息也仍在运行；其余 finish 视为结束，
+ *           error/canceled/content_filter 同时标记为失败
+ */
+export function subagentRunState(messages: SessionMessage[]): SubagentRunState {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.is_summary_message) continue
+    if (message.role !== "assistant") return { settled: false, failed: false }
+    const finish = [...message.parts].reverse().find((part) => part.type === "finish")
+    if (!finish) return { settled: false, failed: false }
+    const data = (finish.data ?? {}) as { reason?: unknown }
+    const reason = typeof data.reason === "string" ? data.reason : ""
+    if (reason === "tool_use") return { settled: false, failed: false }
+    const failed =
+      reason === "error" ||
+      reason === "canceled" ||
+      reason === "content_filter" ||
+      reason === "max_tokens"
+    return { settled: true, failed }
+  }
+  return { settled: false, failed: false }
 }
 
 /**
@@ -80,6 +116,7 @@ export function parseSubagentMeta(metadata: string | undefined): SubagentMeta {
     if (typeof data.duration_ms === "number") meta.duration_ms = data.duration_ms
     if (typeof data.label === "string") meta.label = data.label
     if (typeof data.run_model === "string") meta.run_model = data.run_model
+    if (data.backgrounded === true) meta.backgrounded = true
     return meta
   } catch {
     return {}

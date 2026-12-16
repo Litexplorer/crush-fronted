@@ -19,6 +19,7 @@ import {
   childSessionId,
   parseSubagentMeta,
   parseSubagentPrompt,
+  subagentRunState,
   subagentTitle,
   type SubagentMeta,
 } from "../../lib/subagents"
@@ -36,6 +37,8 @@ interface SubagentCardProps {
   result?: ToolResultPartData
   open?: boolean
   onToggle?: () => void
+  /** 嵌在总览详情抽屉里时保持展开：头部点击不改折叠态，底部收起按钮不显示 */
+  embedded?: boolean
 }
 
 interface ActivityItem {
@@ -110,7 +113,8 @@ export default function SubagentCard(props: SubagentCardProps) {
 
   // 后台派发（agent_dispatch）与阻塞式 agent 的结束信号不同：前者的 tool_result
   // 只是「已启动」，要在子会话跑完（finish 分片）或父会话收到回执时才结束
-  const dispatch = () => (props.toolCall.name ?? "") === "agent_dispatch"
+  // 阻塞式 agent 超时自动转后台与 agent_dispatch 一样由回执/子会话 finish 收束
+  const dispatch = () => (props.toolCall.name ?? "") === "agent_dispatch" || meta().backgrounded === true
   const report = createMemo(() => {
     const label = meta().label
     return label ? store?.reports().get(label) : undefined
@@ -120,11 +124,8 @@ export default function SubagentCard(props: SubagentCardProps) {
     const label = meta().label
     return label ? store?.lifecycle().get(label) : undefined
   }
-  const childSettled = () => {
-    const list = childMessages()
-    const last = list[list.length - 1]
-    return !!last && last.parts.some((part) => part.type === "finish")
-  }
+  const settlement = createMemo(() => subagentRunState(childMessages()))
+  const childSettled = () => settlement().settled
 
   // 子 agent 结束的唯一信号是它自己的 tool_result：参数落地时 tool_call.finished
   // 已经是 true，但子 agent 那时才刚启动，拿它判运行态会直接显示 Done
@@ -135,7 +136,9 @@ export default function SubagentCard(props: SubagentCardProps) {
     if (lifecycle() === "reported") return false
     return !report() && !childSettled()
   }
-  const failed = () => props.result?.is_error === true || report()?.failed === true
+  const failed = () =>
+    props.result?.is_error === true ||
+    (lifecycle() !== "running" && (report()?.failed === true || settlement().failed))
 
   const title = createMemo(() => {
     const metaTitle = meta().title
@@ -224,9 +227,10 @@ export default function SubagentCard(props: SubagentCardProps) {
     return `${formatTokens(input)} in · ${formatTokens(output)} out`
   })
 
-  // 首次展开：按 child session id 拉取历史；实时运行中则先由 SSE 事件填充
+  // 首次展开：按 child session id 拉取历史；读取 childMessages 让总览清理缓存后重新挂载/展开时能重新加载
   createEffect(() => {
     if (!isOpen()) return
+    void childMessages()
     const childId = id()
     if (childId) store?.ensure(childId)
   })
@@ -253,6 +257,7 @@ export default function SubagentCard(props: SubagentCardProps) {
    * 核心流程：受控模式交给父级 overrides；非受控模式翻转本地状态
    */
   function toggle() {
+    if (props.embedded) return
     if (props.open !== undefined) {
       props.onToggle?.()
       return
@@ -382,17 +387,19 @@ export default function SubagentCard(props: SubagentCardProps) {
           </Show>
 
           {/* 动作：展开区底部给一个收起入口 → 结果：长卡片不用滚回顶部找三角 */}
-          <button
-            type="button"
-            class="mt-2 flex w-full items-center justify-center gap-1 rounded-[6px] border border-edge/70 py-1 text-[11px] text-faint transition-colors hover:bg-raised/60 hover:text-text"
-            aria-label="Collapse sub-agent"
-            onClick={toggle}
-          >
-            <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="1.6">
-              <path d="m4 10 4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            收起
-          </button>
+          <Show when={!props.embedded}>
+            <button
+              type="button"
+              class="mt-2 flex w-full items-center justify-center gap-1 rounded-[6px] border border-edge/70 py-1 text-[11px] text-faint transition-colors hover:bg-raised/60 hover:text-text"
+              aria-label="Collapse sub-agent"
+              onClick={toggle}
+            >
+              <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="1.6">
+                <path d="m4 10 4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              收起
+            </button>
+          </Show>
         </div>
       </Show>
     </div>
