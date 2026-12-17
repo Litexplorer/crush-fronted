@@ -2,7 +2,7 @@
  * titlebar.tsx
  * 参数：无
  * 核心流程：36px 顶栏（复刻 opencode 版式）——
- *           左侧：主页按钮 + 当前会话标签页（可关闭）+ 新建会话按钮
+ *           左侧：主页按钮 + 总览按钮 + 当前会话标签页（可关闭）+ 新建会话按钮
  *           右侧：主题切换按钮 + 后端连接状态圆点（GET /v1/health 轮询）
  */
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -909,6 +909,21 @@ export default function Titlebar() {
             <rect x="9.5" y="2.5" width="4" height="4" rx="0.8" />
             <rect x="2.5" y="9.5" width="4" height="4" rx="0.8" />
             <rect x="9.5" y="9.5" width="4" height="4" rx="0.8" />
+          </svg>
+        </button>
+        {/* 总览按钮：查看全部 workspace 统计与最旧 session 清理 */}
+        <button
+          type="button"
+          aria-label="总览（Overview）"
+          title="总览（Overview）"
+          class="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted transition-colors hover:bg-raised hover:text-text"
+          onClick={() => navigate("/overview")}
+        >
+          <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2.5 13.5h11" stroke-linecap="round" />
+            <rect x="3.5" y="8" width="2.2" height="4" rx="0.4" />
+            <rect x="6.9" y="5" width="2.2" height="7" rx="0.4" />
+            <rect x="10.3" y="2.5" width="2.2" height="9.5" rx="0.4" />
           </svg>
         </button>
 

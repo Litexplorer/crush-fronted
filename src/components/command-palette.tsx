@@ -3,7 +3,7 @@
  * 参数：open 是否显示；onClose 关闭回调
  * 核心流程：Ctrl+K 全局面板 ——
  *           数据来源两路：已打开的标签（跨项目）、固定动作（历史会话 / 新建会话 / 标签列表 /
- *           快捷键说明 / 布局 / 回首页）；历史会话单独一个浮层，不挤占首屏；
+ *           快捷键说明 / 布局 / 回首页 / 总览）；历史会话单独一个浮层，不挤占首屏；
  *           输入按子序列模糊过滤，↑↓ 选择、Enter 执行、Esc 或点击外部关闭
  */
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
@@ -119,6 +119,14 @@ export default function CommandPalette(props: { open: boolean; onClose: () => vo
     }))
 
     const actionItems: PaletteItem[] = [
+      {
+        id: "action:overview",
+        kind: "action",
+        label: "总览（Workspace 与 Session 统计）",
+        hint: "查看全部 workspace 统计并清理最旧 session",
+        tag: "视图",
+        run: () => navigate("/overview"),
+      },
       {
         id: "action:session-history",
         kind: "action",
