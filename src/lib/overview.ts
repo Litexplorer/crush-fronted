@@ -4,6 +4,8 @@
  *           getOverview           GET    /overview?oldest_limit=
  *           listOverviewSessions  GET    /overview/sessions?path=
  *           deleteOverviewSession DELETE /overview/sessions/{sid}?path=
+ *           listOverviewTurns     GET    /overview/sessions/{sid}/turns?path=
+ *           deleteOverviewTurns   DELETE /overview/sessions/{sid}/turns?path=&count=
  *           所有时间戳为 Unix 秒，size_bytes 为字节，cost 为美元数值
  */
 import { httpDelete, httpGet } from "./http"
@@ -87,5 +89,57 @@ export async function listOverviewSessions(path: string): Promise<OverviewSessio
 export async function deleteOverviewSession(path: string, sessionId: string): Promise<void> {
   await httpDelete(
     `/overview/sessions/${encodeURIComponent(sessionId)}?path=${encodeURIComponent(path)}`,
+  )
+}
+
+/** 会话中的一轮对话：以用户 prompt 开头，包含到下一轮 prompt 前的全部消息 */
+export interface OverviewTurn {
+  index: number
+  anchor_id: string
+  prompt: string
+  message_count: number
+  created_at: number
+  updated_at: number
+}
+
+/** GET /v1/overview/sessions/{sid}/turns 响应 */
+export interface OverviewTurns {
+  session_id: string
+  title: string
+  turn_count: number
+  turns: OverviewTurn[]
+}
+
+/** DELETE /v1/overview/sessions/{sid}/turns 响应 */
+export interface OverviewDeleteTurnsResponse {
+  deleted_messages: number
+  remaining_turns: number
+}
+
+/**
+ * listOverviewTurns
+ * 参数：path workspace 或项目路径；sessionId 目标会话 ID
+ * 核心流程：GET /overview/sessions/{sid}/turns?path= 读取该会话的对话轮次列表（最早在前）
+ */
+export async function listOverviewTurns(path: string, sessionId: string): Promise<OverviewTurns> {
+  const data = await httpGet<OverviewTurns>(
+    `/overview/sessions/${encodeURIComponent(sessionId)}/turns?path=${encodeURIComponent(path)}`,
+  )
+  return { ...data, turns: data.turns ?? [] }
+}
+
+/**
+ * deleteOverviewTurns
+ * 参数：path workspace 或项目路径；sessionId 目标会话 ID；count 删除最早的轮次数
+ * 核心流程：DELETE /overview/sessions/{sid}/turns?path=&count= 删除最早的 count 轮对话，
+ *           至少保留一轮；成功返回删除消息数与剩余轮次数
+ */
+export async function deleteOverviewTurns(
+  path: string,
+  sessionId: string,
+  count: number,
+): Promise<OverviewDeleteTurnsResponse> {
+  return httpDelete<OverviewDeleteTurnsResponse>(
+    `/overview/sessions/${encodeURIComponent(sessionId)}/turns?path=${encodeURIComponent(path)}&count=${count}`,
   )
 }

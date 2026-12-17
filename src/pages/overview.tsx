@@ -5,14 +5,18 @@
  *           拉取 GET /v1/overview（汇总卡片 + workspace 列表 + 最久未活跃 session）
  *           → 点击 workspace 懒加载并缓存其 session 列表（每次刷新清缓存）
  *           → 行内二次确认删除 session，成功后刷新 overview 并重拉已展开 workspace 的 session
+ *           → 可打开「清理早期轮次」弹窗：查看会话各轮对话并删除最早的 N 轮（保留至少一轮）
  */
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import {
   deleteOverviewSession,
+  deleteOverviewTurns,
   getOverview,
   listOverviewSessions,
+  listOverviewTurns,
   type Overview,
   type OverviewSession,
+  type OverviewTurns,
   type OverviewWorkspace,
 } from "../lib/overview"
 import { formatTokens } from "../lib/usage"
@@ -117,6 +121,7 @@ function SessionRow(props: {
   onRequestDelete: (scope: string, path: string, id: string) => void
   onCancel: () => void
   onConfirm: (scope: string, path: string, id: string) => void
+  onCleanupEarly: (session: OverviewSession) => void
 }) {
   const confirmId = () => `${props.scope}:${props.session.path}:${props.session.id}`
   const pendingId = () => `${props.session.path}::${props.session.id}`
@@ -158,6 +163,16 @@ function SessionRow(props: {
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
+        <Show when={props.session.message_count > 0}>
+          <button
+            type="button"
+            title="清理该会话最早的对话轮次"
+            class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-edge-strong hover:bg-raised hover:text-text"
+            onClick={() => props.onCleanupEarly(props.session)}
+          >
+            清理早期
+          </button>
+        </Show>
         <Show
           when={confirming()}
           fallback={
@@ -210,6 +225,15 @@ export default function OverviewPage() {
   const [confirmKey, setConfirmKey] = createSignal("")
   const [deletingKey, setDeletingKey] = createSignal("")
 
+  // 清理早期轮次弹窗：目标 session、其轮次列表、待删除轮次数与提交态
+  const [cleanupTarget, setCleanupTarget] = createSignal<OverviewSession>()
+  const [cleanupTurns, setCleanupTurns] = createSignal<OverviewTurns>()
+  const [cleanupLoading, setCleanupLoading] = createSignal(false)
+  const [cleanupError, setCleanupError] = createSignal("")
+  const [cleanupCount, setCleanupCount] = createSignal(1)
+  const [cleanupPending, setCleanupPending] = createSignal(false)
+  let cleanupReqSeq = 0
+
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let overviewSeq = 0
   // 每次刷新自增：丢弃刷新前发出的旧 session 请求结果
@@ -228,6 +252,85 @@ export default function OverviewPage() {
   }
 
   onCleanup(() => clearTimeout(toastTimer))
+
+  /**
+   * openCleanup
+   * 参数：session 要清理早期轮次的会话
+   * 核心流程：打开弹窗并拉取该会话轮次列表；失败在弹窗内提示可重试
+   */
+  async function openCleanup(session: OverviewSession) {
+    const seq = ++cleanupReqSeq
+    setCleanupTarget(session)
+    setCleanupTurns(undefined)
+    setCleanupError("")
+    setCleanupCount(1)
+    setCleanupPending(false)
+    setCleanupLoading(true)
+    try {
+      const data = await listOverviewTurns(session.path, session.id)
+      if (seq !== cleanupReqSeq) return
+      setCleanupTurns(data)
+    } catch (err) {
+      if (seq !== cleanupReqSeq) return
+      setCleanupError(errorMessage(err))
+    } finally {
+      if (seq === cleanupReqSeq) setCleanupLoading(false)
+    }
+  }
+
+  /**
+   * closeCleanup
+   * 参数：无
+   * 核心流程：提交中不关闭；否则关闭弹窗并作废在途轮次请求
+   */
+  function closeCleanup() {
+    if (cleanupPending()) return
+    cleanupReqSeq++
+    setCleanupTarget(undefined)
+    setCleanupTurns(undefined)
+    setCleanupError("")
+    setCleanupLoading(false)
+  }
+
+  /** 最多可删除的轮次数：至少保留最后一轮 */
+  const maxCleanupCount = () => Math.max(1, (cleanupTurns()?.turn_count ?? 1) - 1)
+
+  /**
+   * updateCleanupCount
+   * 参数：raw 输入框原始值
+   * 核心流程：解析整数并钳制在 1..maxCleanupCount，避免越界提交
+   */
+  function updateCleanupCount(raw: string) {
+    const value = Number(raw)
+    if (!Number.isFinite(value)) return
+    setCleanupCount(Math.max(1, Math.min(maxCleanupCount(), Math.floor(value))))
+  }
+
+  /**
+   * confirmCleanup
+   * 参数：无
+   * 核心流程：DELETE 最早 N 轮 → 成功后关闭弹窗并刷新 overview；失败保留弹窗并在内部提示
+   */
+  async function confirmCleanup() {
+    const target = cleanupTarget()
+    const turns = cleanupTurns()
+    if (!target || !turns || cleanupPending()) return
+    const count = Math.max(1, Math.min(maxCleanupCount(), cleanupCount()))
+    if (turns.turn_count < 2) return
+    setCleanupPending(true)
+    setCleanupError("")
+    try {
+      await deleteOverviewTurns(target.path, target.id, count)
+      setCleanupPending(false)
+      cleanupReqSeq++
+      setCleanupTarget(undefined)
+      setCleanupTurns(undefined)
+      await loadOverview()
+    } catch (err) {
+      setCleanupError(errorMessage(err))
+      setCleanupPending(false)
+    }
+  }
 
   /**
    * loadSessions
@@ -301,6 +404,12 @@ export default function OverviewPage() {
   onMount(() => {
     // 首次进入：加载总览统计
     void loadOverview()
+    // 清理早期轮次弹窗打开时支持 Esc 关闭（提交中不响应）
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && cleanupTarget()) closeCleanup()
+    }
+    document.addEventListener("keydown", onKey)
+    onCleanup(() => document.removeEventListener("keydown", onKey))
   })
 
   /**
@@ -586,6 +695,7 @@ export default function OverviewPage() {
                                           }}
                                           onCancel={() => setConfirmKey("")}
                                           onConfirm={(_scope, path, id) => void confirmDelete(path, id)}
+                                          onCleanupEarly={(session) => void openCleanup(session)}
                                         />
                                       )}
                                     </For>
@@ -628,6 +738,7 @@ export default function OverviewPage() {
                             }}
                             onCancel={() => setConfirmKey("")}
                             onConfirm={(_scope, path, id) => void confirmDelete(path, id)}
+                            onCleanupEarly={(session) => void openCleanup(session)}
                           />
                         )}
                       </For>
@@ -639,6 +750,155 @@ export default function OverviewPage() {
           </Show>
         </div>
       </div>
+
+      {/* 清理早期轮次弹窗：展示各轮 prompt 预览，删除最早的 N 轮并至少保留最后一轮 */}
+      <Show when={cleanupTarget()}>
+        {(target) => (
+          <div
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            onClick={(event) => {
+              if (event.currentTarget === event.target) closeCleanup()
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="清理早期对话轮次"
+              class="flex max-h-[82vh] w-full max-w-[720px] flex-col overflow-hidden rounded-[12px] border border-edge bg-base shadow-xl"
+            >
+              <div class="flex shrink-0 items-center justify-between gap-2 border-b border-edge px-4 py-3">
+                <div class="min-w-0 flex-1">
+                  <div class="text-[13px] font-medium text-text">清理早期对话轮次</div>
+                  <div class="truncate text-[11px] text-faint" title={target().path}>
+                    {target().title || "Untitled"} · {target().path}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭清理弹窗"
+                  disabled={cleanupPending()}
+                  class="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted transition-colors hover:bg-raised hover:text-text disabled:opacity-40"
+                  onClick={closeCleanup}
+                >
+                  <svg viewBox="0 0 16 16" class="size-4" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                <Show when={cleanupLoading()}>
+                  <div class="py-6 text-center text-[12px] text-faint">加载会话轮次中…</div>
+                </Show>
+                <Show when={!cleanupLoading() && cleanupError() && !cleanupTurns()}>
+                  <div class="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#e5484d]/40 bg-[#e5484d]/10 px-3 py-2 text-[12px] text-[#e5484d]">
+                    <span class="min-w-0 flex-1 break-words">加载轮次失败：{cleanupError()}</span>
+                    <button
+                      type="button"
+                      class="shrink-0 rounded-[5px] border border-[#e5484d]/60 px-2 py-0.5 text-[11px] transition-colors hover:bg-[#e5484d]/20"
+                      onClick={() => void openCleanup(target())}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                </Show>
+                <Show when={cleanupTurns()}>
+                  {(turns) => (
+                    <div class="flex flex-col gap-3">
+                      <Show
+                        when={turns().turn_count >= 2}
+                        fallback={
+                          <div class="rounded-[8px] border border-edge bg-deep px-3 py-3 text-[12px] text-faint">
+                            该会话共 {turns().turn_count} 轮对话，不足 2 轮，无法清理早期轮次。
+                          </div>
+                        }
+                      >
+                        <div class="flex flex-wrap items-center gap-2 rounded-[8px] border border-edge bg-deep px-3 py-2 text-[12px] text-muted">
+                          <span>共 {turns().turn_count} 轮对话，删除最早</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={maxCleanupCount()}
+                            value={cleanupCount()}
+                            aria-label="删除最早轮次数"
+                            class="h-7 w-16 rounded-[5px] border border-edge bg-base px-2 text-center text-[12px] text-text outline-none focus:border-edge-strong"
+                            onInput={(event) => updateCleanupCount(event.currentTarget.value)}
+                          />
+                          <span>轮，保留最近 {Math.max(0, turns().turn_count - cleanupCount())} 轮</span>
+                          <span class="ml-auto text-faint">
+                            将删除 {turns().turns.slice(0, cleanupCount()).reduce((sum, turn) => sum + turn.message_count, 0)} 条消息
+                          </span>
+                        </div>
+                        <div class="flex flex-col divide-y divide-edge rounded-[8px] border border-edge bg-deep">
+                          <For each={turns().turns}>
+                            {(turn) => {
+                              const removed = () => turn.index <= cleanupCount()
+                              return (
+                                <div
+                                  class="flex items-start gap-2 px-3 py-2 text-[12px]"
+                                  classList={{ "bg-[#e5484d]/5": removed() }}
+                                >
+                                  <span class="mt-0.5 w-8 shrink-0 font-mono text-[10px] text-faint">
+                                    #{turn.index}
+                                  </span>
+                                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                                    <span class="break-words text-text">{turn.prompt || "(无文本)"}</span>
+                                    <span class="text-[10px] text-faint">
+                                      {turn.message_count} 条消息 · 创建 {formatTime(turn.created_at)} · 最后更新 {formatTime(turn.updated_at)}
+                                    </span>
+                                  </div>
+                                  <span
+                                    class="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[10px]"
+                                    classList={{
+                                      "bg-[#e5484d]/15 text-[#e5484d]": removed(),
+                                      "bg-raised text-faint": !removed(),
+                                    }}
+                                  >
+                                    {removed() ? "将删除" : "保留"}
+                                  </span>
+                                </div>
+                              )
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={cleanupError()}>
+                        <div class="break-words rounded-[8px] border border-[#e5484d]/40 bg-[#e5484d]/10 px-3 py-2 text-[12px] text-[#e5484d]">
+                          {cleanupError()}
+                        </div>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
+              </div>
+
+              <div class="flex shrink-0 items-center justify-end gap-2 border-t border-edge px-4 py-3">
+                <button
+                  type="button"
+                  disabled={cleanupPending()}
+                  class="rounded-[8px] border border-edge px-3 py-1 text-[12px] text-muted transition-colors hover:bg-raised disabled:opacity-40"
+                  onClick={closeCleanup}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    cleanupPending() ||
+                    cleanupLoading() ||
+                    !cleanupTurns() ||
+                    (cleanupTurns()?.turn_count ?? 0) < 2
+                  }
+                  class="rounded-[8px] border border-[#e5484d]/60 bg-[#e5484d]/10 px-3 py-1 text-[12px] font-medium text-[#e5484d] transition-colors hover:bg-[#e5484d]/20 disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => void confirmCleanup()}
+                >
+                  {cleanupPending() ? "清理中…" : `删除最早 ${cleanupCount()} 轮`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
     </div>
   )
 }
