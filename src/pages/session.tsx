@@ -40,7 +40,7 @@ import {
   type PermissionRequest,
 } from "../lib/permissions"
 import { answerQuestions, cancelQuestions, type QuestionRequest, type QuestionResponse } from "../lib/questions"
-import { MessageItem, isSubagentCall, textOf, type TimelineMessage, type ToolCallPartData, type ToolResultPartData } from "../components/message/parts"
+import { MessageItem, isSubagentCall, textOf, type FinishPartData, type TimelineMessage, type ToolCallPartData, type ToolResultPartData } from "../components/message/parts"
 import { MarkdownText } from "../components/message/markdown"
 import { buildJobOutputGroups } from "../components/message/job-output"
 import { InlineTitle } from "../components/inline-title"
@@ -2327,6 +2327,42 @@ export default function Session() {
     return starts
   })
 
+  /**
+   * turnDurationByMessageId
+   * 参数：无
+   * 核心流程：按 turnStarts 切分每回合，起点取 user 消息 created_at，终点取该回合内
+   *           最后一条 assistant 消息 finish 分片的时间；按末条 assistant 消息 id 挂整回合耗时（秒）
+   */
+  const turnDurationByMessageId = createMemo(() => {
+    const list = messages()
+    const starts = turnStarts()
+    const durations = new Map<string, number>()
+    for (let i = 0; i < starts.length; i++) {
+      const startIndex = starts[i]
+      const endIndex = i + 1 < starts.length ? starts[i + 1] : list.length
+      const startedAt = list[startIndex].created_at
+      if (!startedAt) continue
+      let finishedAt = 0
+      let endMessageId = ""
+      for (let j = startIndex + 1; j < endIndex; j++) {
+        const message = list[j]
+        if (message.role !== "assistant") continue
+        for (const part of message.parts) {
+          if (part.type !== "finish") continue
+          const data = (part.data ?? {}) as FinishPartData
+          const at = data.time || message.updated_at || message.created_at
+          if (at <= 0) continue
+          finishedAt = Math.max(finishedAt, at)
+          endMessageId = message.id
+        }
+      }
+      if (finishedAt > 0 && endMessageId) {
+        durations.set(endMessageId, Math.max(0, finishedAt - startedAt))
+      }
+    }
+    return durations
+  })
+
   /** 折叠起点：展开或问答数未超阈值时为 0；否则从倒数第 N 条问答的首条消息开始渲染 */
   const collapsedFrom = createMemo(() => {
     const starts = turnStarts()
@@ -2849,7 +2885,11 @@ export default function Session() {
                           <Show when={messageById().get(id)}>
                             {(message) => (
                               <>
-                                <MessageItem message={message()} showFinish={index() === visibleMessageIds().length - 1} />
+                                <MessageItem
+                                  message={message()}
+                                  showFinish={index() === visibleMessageIds().length - 1}
+                                  turnElapsedSeconds={turnDurationByMessageId().get(id)}
+                                />
                                 {/* 回合删除：悬停在用户提问上出现，确认后删除该提问及其后的整轮内容 */}
                                 <Show
                                   when={
@@ -3225,6 +3265,7 @@ export default function Session() {
                       {/* 模型选择器：当前 large 模型名 + 小箭头，下拉分组/过滤/打勾 */}
                       <ModelSelect
                         wsId={params.workspaceId}
+                        sessionId={params.sessionId}
                         onToast={showComposerToast}
                         onModelChange={(model, contextWindow, supportsImages) => {
                           setModelSelection(model)

@@ -4,7 +4,7 @@
  * 核心流程：前缀 + M 唤起的「模型列表」浮层 ——
  *           拉 providers 目录 + workspace config（当前模型 / 最近使用 / 自定义 provider）；
  *           最近使用置顶、其余按 provider 顺序平铺，行内展示供应商、模型名、模型 id 与当前打勾；
- *           搜索同时匹配供应商与模型；↑↓ 选择、Enter 切换（POST setModel）、Esc 或点遮罩关闭
+ *           搜索同时匹配供应商与模型；↑↓ 选择、Enter 切换（POST setSessionModel + setModel）、Esc 或点遮罩关闭
  */
 import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { useLocation } from "@solidjs/router"
@@ -17,6 +17,7 @@ import {
   mergeProviders,
   modelRevision,
   setModel,
+  setSessionModel,
   type Provider,
   type SelectedModel,
 } from "../lib/models"
@@ -63,6 +64,12 @@ export default function ModelDialog() {
     const match = /^\/w\/([^/?#]+)/.exec(location.pathname)
     if (match) return decodeURIComponent(match[1])
     return selectedWorkspace()?.id ?? ""
+  })
+
+  // 当前会话：仅在会话页路由下存在，首页/项目页切模型只改工作区默认值
+  const sessionId = createMemo(() => {
+    const match = /^\/w\/[^/?#]+\/session\/([^/?#]+)/.exec(location.pathname)
+    return match ? decodeURIComponent(match[1]) : ""
   })
 
   /**
@@ -209,21 +216,26 @@ export default function ModelDialog() {
   /**
    * select
    * 参数：item 选中的模型行
-   * 核心流程：POST setModel（带上模型默认 reasoning_effort）→ 成功后广播模型变更并关闭浮层；
-   *           失败保留浮层并把错误显示在底部
+   * 核心流程：POST setSessionModel（当前会话 pin）→ POST setModel（带上模型默认 reasoning_effort，改工作区默认）；
+   *           成功后广播模型变更并关闭浮层；失败保留浮层并把错误显示在底部
    */
   async function select(item: ModelOption) {
     const wsId = workspaceId()
     if (!wsId || pendingKey()) return
+    const sid = sessionId()
     const model = catalog().find((provider) => provider.id === item.provider)?.models?.find((m) => m.id === item.id)
+    const input = {
+      provider: item.provider,
+      model: item.id,
+      ...(model?.default_reasoning_effort ? { reasoning_effort: model.default_reasoning_effort } : {}),
+    }
     setPendingKey(item.key)
     setError("")
     try {
-      await setModel(wsId, {
-        provider: item.provider,
-        model: item.id,
-        ...(model?.default_reasoning_effort ? { reasoning_effort: model.default_reasoning_effort } : {}),
-      })
+      if (sid) {
+        await setSessionModel(wsId, sid, input)
+      }
+      await setModel(wsId, input)
       setCurrent({ provider: item.provider, model: item.id })
       // 本地同步「最近使用」顺序（新→旧、去重、最多 10 条）：下次打开不重拉目录也能置顶
       setRecent((prev) =>

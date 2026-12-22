@@ -182,7 +182,7 @@ function finishLabel(reason: string): string {
  * 核心流程：user → 右侧浅色气泡（pending 半透明，纯文本保留换行）；
  *           其余 role → 左对齐无气泡，按 parts 渲染
  */
-export function MessageItem(props: { message: TimelineMessage; showFinish?: boolean }) {
+export function MessageItem(props: { message: TimelineMessage; showFinish?: boolean; turnElapsedSeconds?: number }) {
   // 空用户消息（中断/仅内部标记）不渲染气泡，避免出现空白圆角块；
   // 仅含图片的消息仍要渲染（历史里的图片附件没有文本）
   if (
@@ -197,7 +197,15 @@ export function MessageItem(props: { message: TimelineMessage; showFinish?: bool
   return (
     <Show
       when={props.message.role === "user"}
-      fallback={<AssistantParts message={props.message} showFinish={props.showFinish} />}
+      fallback={
+        <>
+          <AssistantParts message={props.message} showFinish={props.showFinish} />
+          {/* 每回合末条消息追加整回合耗时（提问发出 → 本回合最后一步 finish） */}
+          <Show when={props.turnElapsedSeconds !== undefined}>
+            <TurnDurationLine seconds={props.turnElapsedSeconds ?? 0} />
+          </Show>
+        </>
+      }
     >
       <div class="flex justify-end">
         <div
@@ -731,6 +739,36 @@ function formatDateTime(seconds: number): string {
   const date = new Date(seconds * 1000)
   const pad = (value: number) => String(value).padStart(2, "0")
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/**
+ * formatTurnDuration
+ * 参数：seconds 整回合耗时（秒）
+ * 核心流程：不足1秒显示 <1s，60 秒内显示秒，分钟/小时分段拼接，避免长时间回合只给一个大数字
+ */
+function formatTurnDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 1) return "<1s"
+  if (total < 60) return `${total}s`
+  const minutes = Math.floor(total / 60)
+  const restSeconds = total % 60
+  if (minutes < 60) return restSeconds > 0 ? `${minutes}m ${restSeconds}s` : `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return restMinutes > 0 ? `${hours}h ${restMinutes}m` : `${hours}h`
+}
+
+/**
+ * TurnDurationLine
+ * 参数：seconds 整个回合耗时（秒）
+ * 核心流程：回合末条消息下方一行小字展示整回合总耗时（含工具调用与多步推理）
+ */
+function TurnDurationLine(props: { seconds: number }) {
+  return (
+    <div class="mt-0.5 text-[11px] text-faint" title="从发送提问到本回合结束的总耗时">
+      · 回合耗时 {formatTurnDuration(props.seconds)}
+    </div>
+  )
 }
 
 /**

@@ -100,6 +100,23 @@ export async function setModel(wsId: string, input: SetModelInput): Promise<void
 }
 
 /**
+ * setSessionModel
+ * 参数：wsId workspace ID；sid 当前会话 ID；input 携带 provider/model/reasoning_effort/think
+ * 核心流程：POST /agent/sessions/{sid}/model，body 为 {model}；
+ *           把当前会话 pin 到该模型，下一轮生效（仅改工作区默认值不会影响已 pin 的会话）
+ */
+export async function setSessionModel(wsId: string, sid: string, input: SetModelInput): Promise<void> {
+  await httpPost(`/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}/model`, {
+    model: {
+      model: input.model,
+      provider: input.provider,
+      ...(input.reasoning_effort !== undefined ? { reasoning_effort: input.reasoning_effort } : {}),
+      ...(input.think !== undefined ? { think: input.think } : {}),
+    },
+  })
+}
+
+/**
  * mergeProviders
  * 参数：catalog 后端 provider 目录；configured 工作区配置里的自定义 provider（数组或按 id 索引的表）
  * 核心流程：以 id 归并 —— 目录项在前，配置里的同名 provider 覆盖它（本地接入的 provider 可能不在目录里），

@@ -15,6 +15,7 @@ import {
   mergeProviders,
   modelRevision,
   setModel,
+  setSessionModel,
   type Provider,
   type SelectedModel,
 } from "../lib/models"
@@ -76,6 +77,8 @@ interface ModelOption {
 
 export default function ModelSelect(props: {
   wsId: string
+  /** 当前会话 ID：传入后在切换默认模型的同时把本会话 pin 到新模型，下一轮即生效 */
+  sessionId?: string
   onToast: (msg: string) => void
   /** 当前模型变化：上报选中项、context_window 与图片能力，供 Composer 用量指示与粘贴校验 */
   onModelChange?: (
@@ -286,8 +289,8 @@ export default function ModelSelect(props: {
   /**
    * select
    * 参数：providerId/modelId 用户选中的模型
-   * 核心流程：乐观更新当前模型（带新模型默认 reasoning_effort）→ POST setModel；
-   *           失败回退旧值并 toast，成功保持新显示（后端 config 已生效）
+   * 核心流程：乐观更新当前模型（带新模型默认 reasoning_effort）→ POST setSessionModel（当前会话 pin）
+   *           → POST setModel（工作区默认）；失败回退旧值并 toast，成功保持新显示（后端 config 已生效）
    */
   async function select(providerId: string, modelId: string) {
     const wsId = props.wsId
@@ -306,13 +309,17 @@ export default function ModelSelect(props: {
     emitModel(next)
     // 广播模型变更：其他入口（前缀 + M 浮层）据此刷新自己的列表
     bumpModelRevision()
+    const input = {
+      provider: providerId,
+      model: modelId,
+      ...(md?.default_reasoning_effort ? { reasoning_effort: md.default_reasoning_effort } : {}),
+    }
     setPending(true)
     try {
-      await setModel(wsId, {
-        provider: providerId,
-        model: modelId,
-        ...(md?.default_reasoning_effort ? { reasoning_effort: md.default_reasoning_effort } : {}),
-      })
+      if (props.sessionId) {
+        await setSessionModel(wsId, props.sessionId, input)
+      }
+      await setModel(wsId, input)
       // 写入成功：本地同步最近使用顺序（新→旧、去重、最多 10 条），下次打开下拉立即置顶
       setRecent((prev) =>
         [
