@@ -4,7 +4,8 @@
  * 核心流程：前缀 + M 唤起的「模型列表」浮层 ——
  *           拉 providers 目录 + workspace config（当前模型 / 最近使用 / 自定义 provider）；
  *           最近使用置顶、其余按 provider 顺序平铺，行内展示供应商、模型名、模型 id 与当前打勾；
- *           搜索同时匹配供应商与模型；↑↓ 选择、Enter 切换（POST setSessionModel + setModel）、Esc 或点遮罩关闭
+ *           搜索同时匹配供应商与模型；↑↓ 选择、Enter 切换（POST setSessionModel + setModel）、Esc 或点遮罩关闭；
+ *           行内「测速」按钮加入/移出待测速列表，底部「开始测速」并发测多个渠道+模型，不改当前模型也不保存记录
  */
 import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { useLocation } from "@solidjs/router"
@@ -22,6 +23,7 @@ import {
   type SelectedModel,
 } from "../lib/models"
 import type { ApiError } from "../lib/http"
+import ModelSpeedTestDialog, { type ModelSpeedTestTarget } from "./model-speedtest-dialog"
 
 /**
  * errorMessage
@@ -56,6 +58,8 @@ export default function ModelDialog() {
   const [query, setQuery] = createSignal("")
   const [activeIndex, setActiveIndex] = createSignal(0)
   const [located, setLocated] = createSignal(false)
+  const [speedSelections, setSpeedSelections] = createSignal<ModelSpeedTestTarget[]>([])
+  const [speedRunTargets, setSpeedRunTargets] = createSignal<ModelSpeedTestTarget[]>()
   let inputRef: HTMLInputElement | undefined
   let listRef: HTMLDivElement | undefined
 
@@ -171,10 +175,46 @@ export default function ModelDialog() {
     return hit ? `当前：${hit.providerName} · ${hit.name}` : `当前：${cur.provider} · ${cur.model}`
   })
 
+  /** speedKey：provider + model 唯一键，用于多选测速去重 */
+  function speedKey(providerId: string, modelId: string): string {
+    return `${providerId}\u0000${modelId}`
+  }
+
+  /** isSpeedSelected：该行是否已加入待测速列表 */
+  function isSpeedSelected(item: ModelOption): boolean {
+    return speedSelections().some((target) => speedKey(target.provider, target.model) === speedKey(item.provider, item.id))
+  }
+
+  /**
+   * toggleSpeedTarget
+   * 参数：item 模型行
+   * 核心流程：已选则移除，未选则追加到待测速列表；不触发模型切换
+   */
+  function toggleSpeedTarget(item: ModelOption) {
+    const key = speedKey(item.provider, item.id)
+    setSpeedSelections((prev) =>
+      prev.some((target) => speedKey(target.provider, target.model) === key)
+        ? prev.filter((target) => speedKey(target.provider, target.model) !== key)
+        : [
+            ...prev,
+            {
+              provider: item.provider,
+              providerName: item.providerName,
+              model: item.id,
+              modelName: item.name,
+            },
+          ],
+    )
+  }
+
   // 打开时重置搜索/高亮/错误，把焦点交给搜索框；工作区变了或首次打开才拉数据
   createEffect(
     on(modelDialogOpen, (open) => {
-      if (!open) return
+      if (!open) {
+        setSpeedSelections([])
+        setSpeedRunTargets(undefined)
+        return
+      }
       setQuery("")
       setActiveIndex(0)
       setLocated(false)
@@ -271,6 +311,8 @@ export default function ModelDialog() {
      */
     const handleKeydown = (event: KeyboardEvent) => {
       if (!modelDialogOpen() || event.isComposing || event.defaultPrevented) return
+      // 测速浮层打开时由它自己处理 Esc/Enter，避免连带关闭模型列表
+      if (speedRunTargets()) return
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault()
         moveActive(event.key === "ArrowDown" ? 1 : -1)
@@ -292,6 +334,7 @@ export default function ModelDialog() {
   })
 
   return (
+    <>
     <Show when={modelDialogOpen()}>
       <div
         class="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[14vh]"
@@ -321,45 +364,68 @@ export default function ModelDialog() {
                 const active = () => index() === activeIndex()
                 const busy = () => pendingKey() === item.key
                 return (
-                  <button
-                    type="button"
+                  <div
                     role="option"
                     aria-selected={active()}
                     data-model-index={index()}
                     data-model-key={item.key}
-                    class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors"
+                    class="flex w-full items-center gap-1 pr-2 text-[12px] transition-colors"
                     classList={{
                       "bg-raised text-text": active(),
                       "text-muted hover:bg-raised/60": !active(),
                     }}
                     onMouseEnter={() => setActiveIndex(index())}
-                    onClick={() => void select(item)}
                   >
-                    <span class="w-[92px] shrink-0 truncate text-[11px] text-faint">{item.providerName}</span>
-                    <span class="min-w-0 flex-1 truncate">{item.name}</span>
-                    <Show when={item.recent}>
-                      <span class="shrink-0 rounded-[4px] bg-accent/10 px-1 text-[10px] text-accent">最近</span>
-                    </Show>
-                    <span class="shrink-0 text-[10px] text-faint">{item.id}</span>
-                    <Show
-                      when={busy()}
-                      fallback={
-                        <Show when={isCurrent(item)}>
-                          <svg
-                            viewBox="0 0 14 14"
-                            class="size-3.5 shrink-0 text-accent"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                          >
-                            <path d="M2.5 7.5 5.5 10.5 11.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
-                          </svg>
-                        </Show>
-                      }
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left"
+                      onClick={() => void select(item)}
                     >
-                      <span class="size-2.5 shrink-0 animate-spin rounded-full border border-current/40 border-t-current" />
-                    </Show>
-                  </button>
+                      <span class="w-[92px] shrink-0 truncate text-[11px] text-faint">{item.providerName}</span>
+                      <span class="min-w-0 flex-1 truncate">{item.name}</span>
+                      <Show when={item.recent}>
+                        <span class="shrink-0 rounded-[4px] bg-accent/10 px-1 text-[10px] text-accent">最近</span>
+                      </Show>
+                      <span class="shrink-0 text-[10px] text-faint">{item.id}</span>
+                      <Show
+                        when={busy()}
+                        fallback={
+                          <Show when={isCurrent(item)}>
+                            <svg
+                              viewBox="0 0 14 14"
+                              class="size-3.5 shrink-0 text-accent"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                            >
+                              <path d="M2.5 7.5 5.5 10.5 11.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                          </Show>
+                        }
+                      >
+                        <span class="size-2.5 shrink-0 animate-spin rounded-full border border-current/40 border-t-current" />
+                      </Show>
+                    </button>
+                    <button
+                      type="button"
+                      title={
+                        isSpeedSelected(item)
+                          ? `取消测速 ${item.providerName} · ${item.name}`
+                          : `加入测速 ${item.providerName} · ${item.name}`
+                      }
+                      class="shrink-0 rounded-[4px] border px-1.5 py-0.5 text-[10px] transition-colors"
+                      classList={{
+                        "border-accent/60 bg-accent/10 text-accent": isSpeedSelected(item),
+                        "border-edge text-faint hover:border-accent/60 hover:text-accent": !isSpeedSelected(item),
+                      }}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        toggleSpeedTarget(item)
+                      }}
+                    >
+                      {isSpeedSelected(item) ? "已选" : "测速"}
+                    </button>
+                  </div>
                 )
               }}
             </For>
@@ -380,10 +446,31 @@ export default function ModelDialog() {
           </Show>
           <div class="flex shrink-0 items-center justify-between gap-2 border-t border-edge px-3 py-1.5 text-[10px] text-faint">
             <span class="shrink-0">↑↓ 选择 · Enter 切换 · Esc 关闭</span>
-            <span class="min-w-0 truncate">{currentLabel()}</span>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="min-w-0 truncate">{currentLabel()}</span>
+              <Show when={speedSelections().length > 0}>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-[4px] bg-accent px-2 py-0.5 text-[10px] font-medium text-white transition-opacity hover:opacity-90"
+                  onClick={() => setSpeedRunTargets([...speedSelections()])}
+                >
+                  开始测速 ({speedSelections().length})
+                </button>
+              </Show>
+            </div>
           </div>
         </div>
       </div>
     </Show>
+    <Show when={speedRunTargets()} keyed>
+      {(targets) => (
+        <ModelSpeedTestDialog
+          wsId={workspaceId()}
+          targets={targets}
+          onClose={() => setSpeedRunTargets(undefined)}
+        />
+      )}
+    </Show>
+    </>
   )
 }
