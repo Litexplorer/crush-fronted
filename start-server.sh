@@ -3,8 +3,9 @@
 # workspace 在 SSE 断开后保留 604800s（7 天）；空闲也 7 天后才自我退出
 set -u
 
-# 动作：cd -P 把软链解析成物理路径 → 结果：BIN 与 /proc/<pid>/cmdline 里的真实 argv 完全一致
-cd -P "$(dirname "$0")/.." || exit 1
+# 动作：readlink -f 解析脚本软链后再 cd -P 到上级 → 结果：BIN 与 /proc/<pid>/cmdline 里的真实 argv 完全一致
+SCRIPT="$(readlink -f "$0")"
+cd -P "$(dirname "$SCRIPT")/.." || exit 1
 
 BIN="$(pwd -P)/my-crush"
 ADDR="${CRUSH_SERVER_ADDR:-tcp://0.0.0.0:9027}"
@@ -69,7 +70,7 @@ start() {
   rm -f "$PIDFILE"
 
   # 动作：setsid 另起会话 + 断开 stdin → 结果：终端/IDE 退出不再把 server 带走
-  setsid /bin/sh -c "echo \$\$ > '$PIDFILE'; exec '$BIN' server -H '$ADDR'" \
+  setsid /bin/sh -c "echo \$\$ > '$PIDFILE'; exec '$BIN' server -H '$ADDR' --allow-remote" \
     </dev/null >>"$LOG" 2>&1 &
 
   # 动作：等到端口真正 bind（实测冷启动 30~40s 才 listen）→ 结果：不再把"进程活着"当成"已启动"
