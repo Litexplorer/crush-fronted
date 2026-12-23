@@ -25,7 +25,8 @@ export interface FileEntry {
 export async function listWorkspaceFiles(wsId: string, dir = "", depth = 1): Promise<FileEntry[]> {
   const params = new URLSearchParams()
   if (dir) params.set("path", dir)
-  if (depth > 1) params.set("depth", String(depth))
+  // 始终携带 depth：后端用 path/depth 区分网页端 FileEntry 模式与 TUI 的 query/limit 模式
+  params.set("depth", String(depth))
   const qs = params.toString()
   const data = await httpGet<FileEntry[] | null>(
     `/workspaces/${encodeURIComponent(wsId)}/files${qs ? `?${qs}` : ""}`,
