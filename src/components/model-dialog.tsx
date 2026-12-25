@@ -2,7 +2,9 @@
  * model-dialog.tsx
  * 参数：无（开关与关闭函数来自全局 ui-store）
  * 核心流程：前缀 + M 唤起的「模型列表」浮层 ——
- *           拉 providers 目录 + workspace config（当前模型 / 最近使用 / 自定义 provider）；
+ *           拉 providers 目录 + workspace config（历史模型 / 自定义 provider）；
+ *           在会话页优先用 GET /agent/sessions/{sid} 的 model_cfg 作为当前模型（与后端实际运行一致），
+ *           首页/项目页回退 config.models.large；
  *           最近使用置顶、其余按 provider 顺序平铺，行内展示供应商、模型名、模型 id 与当前打勾；
  *           搜索同时匹配供应商与模型；↑↓ 选择、Enter 切换（POST setSessionModel + setModel）、Esc 或点遮罩关闭；
  *           行内「测速」按钮加入/移出待测速列表，底部「开始测速」并发测多个渠道+模型，不改当前模型也不保存记录
@@ -10,6 +12,7 @@
 import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { useLocation } from "@solidjs/router"
 import { closeModelDialog, modelDialogOpen } from "../lib/ui-store"
+import { getAgentSession } from "../lib/agent"
 import { selectedWorkspace } from "../lib/workspace-store"
 import {
   bumpModelRevision,
@@ -78,25 +81,30 @@ export default function ModelDialog() {
 
   /**
    * load
-   * 参数：wsId workspace ID
-   * 核心流程：并行拉 provider 目录与 config；config 失败不让整体失败（仅失去当前项打勾），
-   *           目录失败展示错误行；成功后记下已加载的 wsId，避免重复请求
+   * 参数：wsId workspace ID；sid 当前会话 ID（空串表示非会话页）
+   * 核心流程：并行拉 provider 目录、config 与会话实际模型；在会话页优先采用
+   *           AgentSession.model_cfg，失败时回退 config.models.large；
+   *           目录失败展示错误行；成功后记下已加载的 wsId+sid，避免重复请求
    */
-  async function load(wsId: string) {
+  async function load(wsId: string, sid: string) {
     if (!wsId || loading()) return
     setLoading(true)
     setError("")
     try {
-      const [list, config] = await Promise.all([
+      const [list, config, agentSession] = await Promise.all([
         listProviders(wsId),
         getWorkspaceConfig(wsId).catch(() => undefined),
+        sid ? getAgentSession(wsId, sid).catch(() => undefined) : Promise.resolve(undefined),
       ])
+      const sessionModel = agentSession?.model_cfg
+      const currentModel =
+        sessionModel?.provider && sessionModel.model ? sessionModel : config?.models?.large
       // 目录 / 当前模型 / 最近使用必须一起生效：若分次写入，高亮定位会按「还没排序」的列表算错位置
       batch(() => {
         setCatalog(mergeProviders(list, config?.providers))
-        setCurrent(config?.models?.large)
+        setCurrent(currentModel)
         setRecent(config?.recent_models?.large ?? [])
-        setLoadedFor(wsId)
+        setLoadedFor(`${wsId}\u0000${sid}`)
       })
     } catch (err) {
       setCatalog([])
@@ -158,7 +166,7 @@ export default function ModelDialog() {
     )
   })
 
-  /** isCurrent：该行是否为 workspace config 里的当前 large 模型 */
+  /** isCurrent：该行是否为会话实际使用的模型（非会话页为 workspace config 的当前 large 模型） */
   function isCurrent(item: ModelOption): boolean {
     const cur = current()
     return cur?.provider === item.provider && cur.model === item.id
@@ -166,7 +174,8 @@ export default function ModelDialog() {
 
   /**
    * currentLabel
-   * 核心流程：底部右侧展示「当前模型」；config 没读到或模型已下架时给兜底文案
+   * 核心流程：底部右侧展示「当前模型」，会话页取后端解析的会话模型，非会话页回退工作区默认；
+   *           没读到或模型已下架时给兜底文案
    */
   const currentLabel = createMemo(() => {
     const cur = current()
@@ -220,10 +229,10 @@ export default function ModelDialog() {
       setLocated(false)
       setError("")
       queueMicrotask(() => inputRef?.focus())
-      // 换了工作区：先清空上一个工作区的目录，避免列表闪现别家模型
-      if (loadedFor() !== workspaceId()) {
+      // 换了工作区或会话：先清空上一处的目录，避免列表闪现别家模型
+      if (loadedFor() !== `${workspaceId()}\u0000${sessionId()}`) {
         setCatalog([])
-        void load(workspaceId())
+        void load(workspaceId(), sessionId())
       }
     }),
   )
@@ -276,7 +285,7 @@ export default function ModelDialog() {
         await setSessionModel(wsId, sid, input)
       }
       await setModel(wsId, input)
-      setCurrent({ provider: item.provider, model: item.id })
+      setCurrent(input)
       // 本地同步「最近使用」顺序（新→旧、去重、最多 10 条）：下次打开不重拉目录也能置顶
       setRecent((prev) =>
         [

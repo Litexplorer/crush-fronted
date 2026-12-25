@@ -141,6 +141,25 @@ export async function getAgentFull(wsId: string): Promise<AgentInfoFull> {
   return httpGet<AgentInfoFull>(`/workspaces/${encodeURIComponent(wsId)}/agent`)
 }
 
+/** 对应 proto.AgentSession：model_cfg 为后端按会话 pin/上一条回复/默认解析出的实际模型 */
+export interface AgentSession {
+  id: string
+  title?: string
+  is_busy: boolean
+  model?: { id?: string; name?: string }
+  model_cfg?: { model?: string; provider?: string; reasoning_effort?: string; think?: boolean }
+}
+
+/**
+ * getAgentSession
+ * 参数：wsId workspace ID；sid 会话 ID
+ * 核心流程：GET /agent/sessions/{sid}，读取该会话实际使用的模型（model_cfg）；
+ *           后端优先会话 pin，其次上一条 assistant 回复的模型，最后才是工作区默认
+ */
+export async function getAgentSession(wsId: string, sid: string): Promise<AgentSession> {
+  return httpGet<AgentSession>(`/workspaces/${encodeURIComponent(wsId)}/agent/sessions/${encodeURIComponent(sid)}`)
+}
+
 /**
  * setMainAgent
  * 参数：wsId workspace ID；agentId "coder" 或 "plan"

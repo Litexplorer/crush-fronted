@@ -2,10 +2,11 @@
  * model-select.tsx
  * 参数：wsId workspace ID；onToast 轻提示回调（加载失败 / 切换失败时调用）
  * 核心流程：Composer 底部的模型选择器 ——
- *           打开时拉取 providers 目录 + workspace config（config 失败可点击重试）
+ *           打开时拉取 providers 目录 + workspace config；在会话页额外拉 GET /agent/sessions/{sid}，
+ *           优先以 model_cfg（会话实际模型）作为当前项，非会话页回退 config.models.large；
  *           顶部 Recent 分组展示最近使用模型（config.recent_models.large），其余按 provider 分组；
  *           支持输入过滤、当前项打勾，Recent 中的模型从普通分组剔除避免重复
- *           选中后乐观更新显示与最近使用顺序 → POST setModel → 失败回退旧值并 toast
+ *           选中后乐观更新显示 → POST setSessionModel + setModel → 失败回退旧值并 toast
  */
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import {
@@ -19,6 +20,7 @@ import {
   type Provider,
   type SelectedModel,
 } from "../lib/models"
+import { getAgentSession } from "../lib/agent"
 import type { ApiError } from "../lib/http"
 
 /** 从抛出的错误对象中安全取 message */
@@ -105,34 +107,34 @@ export default function ModelSelect(props: {
   /**
    * load
    * 参数：force 是否强制重载
-   * 核心流程：并行拉 providers 与 config；config 失败降级为 configError（按钮显示默认值），
+   * 核心流程：并行拉 providers、config 与会话实际模型；会话页优先用 AgentSession.model_cfg，
+   *           否则回退 config.models.large；config 失败降级为 configError（按钮显示默认值），
    *           providers 失败整体失败并 toast；成功后标记 loaded 避免重复请求
    */
   async function load(force = false) {
     const wsId = props.wsId
+    const sid = props.sessionId
     if (!wsId || loading()) return
     if (loaded() && !force) return
     setLoading(true)
     try {
       // config 单独兜底：其失败不应影响目录展示，仅标记错误态供重试
-      const [pv, cfg] = await Promise.all([
+      const [pv, cfg, agentSession] = await Promise.all([
         listProviders(wsId),
         getWorkspaceConfig(wsId).catch(() => undefined),
+        sid ? getAgentSession(wsId, sid).catch(() => undefined) : Promise.resolve(undefined),
       ])
+      const sessionModel = agentSession?.model_cfg
+      const currentModel =
+        sessionModel?.provider && sessionModel.model ? sessionModel : cfg?.models?.large
       setProviders(pv)
       setLoaded(true)
-      if (cfg) {
-        setCurrent(cfg.models?.large)
-        setConfigProviders(Object.values(cfg.providers ?? {}))
-        // 最近使用列表随 config 一起返回：首屏即可排序到候选列表最前
-        setRecent(cfg.recent_models?.large ?? [])
-        setConfigError(false)
-        emitModel(cfg.models?.large)
-      } else {
-        setConfigError(true)
-        setRecent([])
-        emitModel(undefined)
-      }
+      setCurrent(currentModel)
+      setConfigProviders(Object.values(cfg?.providers ?? {}))
+      // 最近使用列表随 config 一起返回：首屏即可排序到候选列表最前
+      setRecent(cfg?.recent_models?.large ?? [])
+      setConfigError(!cfg)
+      emitModel(currentModel)
     } catch (err) {
       props.onToast(errorMessage(err))
     } finally {
@@ -336,10 +338,10 @@ export default function ModelSelect(props: {
     }
   }
 
-  // 进入会话/切换工作区即加载当前模型，按钮无需展开下拉就能显示模型名
+  // 进入会话/切换工作区或会话即加载当前模型，按钮无需展开下拉就能显示模型名
   createEffect(
     on(
-      () => props.wsId,
+      () => `${props.wsId}\u0000${props.sessionId ?? ""}`,
       () => {
         setProviders([])
         setConfigProviders([])
@@ -352,7 +354,7 @@ export default function ModelSelect(props: {
     ),
   )
 
-  // 其他入口切换模型后（前缀 + M 浮层）重新拉 config，保证按钮显示与用量指示同步
+  // 其他入口切换模型后（前缀 + M 浮层）重新拉会话模型与 config，保证按钮显示与用量指示同步
   createEffect(
     on(modelRevision, () => {
       if (!props.wsId) return
