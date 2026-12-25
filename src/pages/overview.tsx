@@ -5,6 +5,7 @@
  *           拉取 GET /v1/overview（汇总卡片 + workspace 列表 + 最久未活跃 session）
  *           → 点击 workspace 懒加载并缓存其 session 列表（每次刷新清缓存）
  *           → 行内二次确认删除 session，成功后刷新 overview 并重拉已展开 workspace 的 session
+ *           → 最久未活跃列表支持多选/一键选最早 N 个，并批量删除所选会话
  *           → 可打开「清理早期轮次」弹窗：查看会话各轮对话并删除最早的 N 轮（保留至少一轮）
  */
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
@@ -83,6 +84,11 @@ function shortId(id: string): string {
   return id.length > 8 ? id.slice(0, 8) : id
 }
 
+/** session 唯一键：不同 workspace 下可能有相同 session id */
+function sessionKey(session: OverviewSession): string {
+  return `${session.path}\u0000${session.id}`
+}
+
 /** workspace 最近活跃时间：last_active 与 last_accessed 取较大值 */
 function lastActiveOf(ws: OverviewWorkspace): number | undefined {
   const value = Math.max(ws.last_active ?? 0, ws.last_accessed ?? 0)
@@ -108,9 +114,10 @@ function SummaryCard(props: { label: string; value: string; hint?: string; title
  * SessionRow
  * 参数：scope 确认态作用域（workspace 展开 / 最久未活跃）；session 数据；
  *       showWorkspace 是否展示所属 workspace 路径；confirmKey/deletingKey 共享状态访问器；
+ *       selectable/selected/onToggleSelect 多选批量删除状态；busy 批量删除中禁用操作；
  *       onRequestDelete/onCancel/onConfirm 删除二次确认回调
  * 核心流程：展示 session 标题、短 id、消息数、tokens、费用、创建/更新时间；
- *           删除按钮点击后行内切换为「确认删除 / 取消」，pending 期间按钮禁用
+ *           可选复选框用于批量选择；删除按钮点击后行内切换为「确认删除 / 取消」，pending 期间按钮禁用
  */
 function SessionRow(props: {
   scope: string
@@ -118,6 +125,10 @@ function SessionRow(props: {
   showWorkspace?: boolean
   confirmKey: () => string
   deletingKey: () => string
+  selectable?: boolean
+  selected?: boolean
+  onToggleSelect?: () => void
+  busy?: boolean
   onRequestDelete: (scope: string, path: string, id: string) => void
   onCancel: () => void
   onConfirm: (scope: string, path: string, id: string) => void
@@ -127,9 +138,20 @@ function SessionRow(props: {
   const pendingId = () => `${props.session.path}::${props.session.id}`
   const confirming = () => props.confirmKey() === confirmId()
   const deleting = () => props.deletingKey() === pendingId()
+  const busy = () => Boolean(props.busy) || deleting()
 
   return (
     <div class="flex flex-wrap items-start gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0">
+      <Show when={props.selectable}>
+        <input
+          type="checkbox"
+          class="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)] disabled:opacity-40"
+          checked={Boolean(props.selected)}
+          disabled={props.busy}
+          aria-label={`选择会话 ${props.session.title || props.session.id}`}
+          onChange={() => props.onToggleSelect?.()}
+        />
+      </Show>
       <div class="flex min-w-0 flex-1 flex-col gap-0.5">
         <div class="flex min-w-0 flex-wrap items-center gap-1.5">
           <span class="min-w-0 truncate text-[12px] font-medium text-text">
@@ -167,7 +189,8 @@ function SessionRow(props: {
           <button
             type="button"
             title="清理该会话最早的对话轮次"
-            class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-edge-strong hover:bg-raised hover:text-text"
+            disabled={busy()}
+            class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-edge-strong hover:bg-raised hover:text-text disabled:opacity-40"
             onClick={() => props.onCleanupEarly(props.session)}
           >
             清理早期
@@ -178,7 +201,7 @@ function SessionRow(props: {
           fallback={
             <button
               type="button"
-              disabled={deleting()}
+              disabled={busy()}
               class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-[#e5484d]/60 hover:text-[#e5484d] disabled:opacity-40"
               onClick={() => props.onRequestDelete(props.scope, props.session.path, props.session.id)}
             >
@@ -188,7 +211,7 @@ function SessionRow(props: {
         >
           <button
             type="button"
-            disabled={deleting()}
+            disabled={busy()}
             class="rounded-[5px] border border-[#e5484d]/60 bg-[#e5484d]/10 px-2 py-0.5 text-[11px] text-[#e5484d] transition-colors hover:bg-[#e5484d]/20 disabled:opacity-40"
             onClick={() => props.onConfirm(props.scope, props.session.path, props.session.id)}
           >
@@ -196,7 +219,7 @@ function SessionRow(props: {
           </button>
           <button
             type="button"
-            disabled={deleting()}
+            disabled={busy()}
             class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised disabled:opacity-40"
             onClick={() => props.onCancel()}
           >
@@ -224,6 +247,11 @@ export default function OverviewPage() {
   // 行内二次确认与删除 pending：confirmKey 带作用域，deletingKey 按 path+id 共享
   const [confirmKey, setConfirmKey] = createSignal("")
   const [deletingKey, setDeletingKey] = createSignal("")
+
+  // 最久未活跃列表多选与批量删除：selectedKeys 存 path+id 唯一键
+  const [selectedKeys, setSelectedKeys] = createSignal<string[]>([])
+  const [bulkConfirming, setBulkConfirming] = createSignal(false)
+  const [bulkDeleting, setBulkDeleting] = createSignal(false)
 
   // 清理早期轮次弹窗：目标 session、其轮次列表、待删除轮次数与提交态
   const [cleanupTarget, setCleanupTarget] = createSignal<OverviewSession>()
@@ -385,6 +413,8 @@ export default function OverviewPage() {
       setSessionErrors({})
       setSessionLoading({})
       setConfirmKey("")
+      setSelectedKeys([])
+      setBulkConfirming(false)
       const openPaths = Object.keys(expandedPaths()).filter((path) => expandedPaths()[path])
       for (const path of openPaths) void loadSessions(path)
     } catch (err) {
@@ -460,6 +490,84 @@ export default function OverviewPage() {
     if (!data) return []
     return [...data.oldest_sessions].sort((a, b) => a.updated_at - b.updated_at).slice(0, OLDEST_LIMIT)
   })
+
+  /** selectedOldestSessions：当前仍存在于最旧列表中的已选会话，按从旧到新顺序 */
+  const selectedOldestSessions = createMemo(() => {
+    const keys = new Set(selectedKeys())
+    return oldestSessions().filter((session) => keys.has(sessionKey(session)))
+  })
+
+  const selectedCount = () => selectedOldestSessions().length
+
+  /**
+   * toggleSelect
+   * 参数：session 被点击的行会话
+   * 核心流程：已选则移除、未选则追加；选择变化后退出批量删除确认态
+   */
+  function toggleSelect(session: OverviewSession) {
+    const key = sessionKey(session)
+    setSelectedKeys((prev) => (prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]))
+    setBulkConfirming(false)
+  }
+
+  /**
+   * selectOldest
+   * 参数：count 要选择的最早会话数量
+   * 核心流程：按 updated_at 升序截取前 count 个并替换当前选择
+   */
+  function selectOldest(count: number) {
+    setSelectedKeys(oldestSessions().slice(0, Math.max(0, count)).map(sessionKey))
+    setBulkConfirming(false)
+  }
+
+  /** selectAllOldest：选择当前最旧列表全部会话 */
+  function selectAllOldest() {
+    setSelectedKeys(oldestSessions().map(sessionKey))
+    setBulkConfirming(false)
+  }
+
+  /** clearSelection：清空已选会话并退出批量删除确认态 */
+  function clearSelection() {
+    setSelectedKeys([])
+    setBulkConfirming(false)
+  }
+
+  /**
+   * confirmBulkDelete
+   * 参数：无
+   * 核心流程：按从旧到新顺序逐个 DELETE 已选会话 → 统计成功/失败数量 → 刷新 overview 并提示结果
+   */
+  async function confirmBulkDelete() {
+    if (bulkDeleting()) return
+    const targets = selectedOldestSessions()
+    if (targets.length === 0) {
+      setBulkConfirming(false)
+      return
+    }
+    setBulkDeleting(true)
+    setConfirmKey("")
+    let deleted = 0
+    const failures: string[] = []
+    for (const session of targets) {
+      try {
+        await deleteOverviewSession(session.path, session.id)
+        deleted++
+      } catch (err) {
+        failures.push(`${session.title || shortId(session.id)}：${errorMessage(err)}`)
+      }
+    }
+    setBulkDeleting(false)
+    setBulkConfirming(false)
+    setSelectedKeys([])
+    if (failures.length > 0) {
+      showToast(
+        `已删除 ${deleted} 个会话，${failures.length} 个失败：${failures.slice(0, 3).join("；")}${failures.length > 3 ? "…" : ""}`,
+      )
+    } else {
+      showToast(`已删除 ${deleted} 个会话`)
+    }
+    await loadOverview()
+  }
 
   return (
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -688,6 +796,7 @@ export default function OverviewPage() {
                                         <SessionRow
                                           scope="workspace"
                                           session={session}
+                                          busy={bulkDeleting()}
                                           confirmKey={confirmKey}
                                           deletingKey={deletingKey}
                                           onRequestDelete={(scope, path, id) => {
@@ -714,7 +823,7 @@ export default function OverviewPage() {
                 <section class="flex flex-col gap-2">
                   <div class="flex flex-wrap items-baseline justify-between gap-2">
                     <span class="text-[13px] font-medium text-text">最久未活跃 Session</span>
-                    <span class="text-[11px] text-faint">按最近活跃时间从旧到新排序</span>
+                    <span class="text-[11px] text-faint">按最近活跃时间从旧到新排序 · 可多选批量删除</span>
                   </div>
                   <Show
                     when={oldestSessions().length > 0}
@@ -724,6 +833,74 @@ export default function OverviewPage() {
                       </div>
                     }
                   >
+                    <div class="flex flex-wrap items-center gap-2 rounded-[8px] border border-edge bg-deep px-3 py-2 text-[11px]">
+                      <span class="text-muted">
+                        已选 <span class="font-medium text-text">{selectedCount()}</span> / {oldestSessions().length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={bulkDeleting()}
+                        class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised hover:text-text disabled:opacity-40"
+                        onClick={() => selectOldest(5)}
+                      >
+                        选最早 5 个
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkDeleting()}
+                        class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised hover:text-text disabled:opacity-40"
+                        onClick={() => selectOldest(10)}
+                      >
+                        选最早 10 个
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkDeleting()}
+                        class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised hover:text-text disabled:opacity-40"
+                        onClick={selectAllOldest}
+                      >
+                        全选
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkDeleting() || selectedCount() === 0}
+                        class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised hover:text-text disabled:opacity-40"
+                        onClick={clearSelection}
+                      >
+                        清空
+                      </button>
+                      <Show
+                        when={bulkConfirming()}
+                        fallback={
+                          <button
+                            type="button"
+                            disabled={bulkDeleting() || selectedCount() === 0}
+                            class="ml-auto rounded-[5px] border border-[#e5484d]/60 bg-[#e5484d]/10 px-2 py-0.5 text-[11px] text-[#e5484d] transition-colors hover:bg-[#e5484d]/20 disabled:cursor-not-allowed disabled:opacity-40"
+                            onClick={() => setBulkConfirming(true)}
+                          >
+                            删除所选 ({selectedCount()})
+                          </button>
+                        }
+                      >
+                        <span class="ml-auto text-[#e5484d]">确认删除选中的 {selectedCount()} 个会话？</span>
+                        <button
+                          type="button"
+                          disabled={bulkDeleting()}
+                          class="rounded-[5px] border border-[#e5484d]/60 bg-[#e5484d]/15 px-2 py-0.5 text-[11px] text-[#e5484d] transition-colors hover:bg-[#e5484d]/25 disabled:opacity-40"
+                          onClick={() => void confirmBulkDelete()}
+                        >
+                          {bulkDeleting() ? "删除中…" : "确认删除"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkDeleting()}
+                          class="rounded-[5px] border border-edge px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-raised disabled:opacity-40"
+                          onClick={() => setBulkConfirming(false)}
+                        >
+                          取消
+                        </button>
+                      </Show>
+                    </div>
                     <div class="flex flex-col divide-y divide-edge rounded-[8px] border border-edge bg-deep px-3 py-1">
                       <For each={oldestSessions()}>
                         {(session) => (
@@ -731,6 +908,10 @@ export default function OverviewPage() {
                             scope="oldest"
                             session={session}
                             showWorkspace
+                            selectable
+                            selected={selectedKeys().includes(sessionKey(session))}
+                            onToggleSelect={() => toggleSelect(session)}
+                            busy={bulkDeleting()}
                             confirmKey={confirmKey}
                             deletingKey={deletingKey}
                             onRequestDelete={(scope, path, id) => {
