@@ -6,7 +6,7 @@
  *           DOMPurify 清洗（禁 style；链接统一 target=_blank + rel=noopener）→ innerHTML 输出 →
  *           挂载后异步把 Mermaid 占位渲染成 SVG（流式期间只展示源码）
  */
-import { createEffect, createMemo, on, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
 import { Marked, type Tokens } from "marked"
 import DOMPurify from "dompurify"
@@ -536,7 +536,30 @@ function renderMathBlocks(root: HTMLElement) {
  *           事件委托处理调用链展开/折叠与 Mermaid 源码切换
  */
 export function MarkdownText(props: { text: string; class?: string; streaming?: boolean }) {
-  const html = createMemo(() => renderMarkdown(props.text))
+  const [visibleText, setVisibleText] = createSignal(props.text)
+  let streamRenderTimer: ReturnType<typeof setTimeout> | undefined
+  let lastStreamRender = 0
+  // 流式期间按 80ms 节流 Markdown 解析，避免每个 token 都重解析整篇文本
+  createEffect(
+    on([() => props.text, () => props.streaming === true], ([text, streaming]) => {
+      if (streamRenderTimer !== undefined) {
+        clearTimeout(streamRenderTimer)
+        streamRenderTimer = undefined
+      }
+      if (!streaming) {
+        lastStreamRender = 0
+        setVisibleText(text)
+        return
+      }
+      const wait = Math.max(0, 80 - (performance.now() - lastStreamRender))
+      streamRenderTimer = setTimeout(() => {
+        streamRenderTimer = undefined
+        lastStreamRender = performance.now()
+        setVisibleText(text)
+      }, wait)
+    }),
+  )
+  const html = createMemo(() => renderMarkdown(visibleText()))
   let rootRef: HTMLDivElement | undefined
   let renderSeq = 0
   /** 当前挂载的 Markmap 销毁函数：文本或主题变化时统一释放 */
@@ -773,17 +796,17 @@ export function MarkdownText(props: { text: string; class?: string; streaming?: 
         // 等待 Solid 把最新 innerHTML 写入 DOM 后再查找占位
         queueMicrotask(() => {
           if (seq !== renderSeq || !root.isConnected) return
+          applyCodeClamps(root, streaming)
+          // 流式期间只展示源码：跳过占位重置、公式与图表渲染，结束态统一补齐
+          if (streaming) {
+            destroyMediaCards()
+            return
+          }
           resetMermaidBlocks(root)
           resetMarkmapBlocks(root)
           resetEchartsBlocks(root)
           resetLadBlocks(root)
           renderMathBlocks(root)
-          applyCodeClamps(root, streaming)
-          // 流式期间不挂播放器：每个分片都重建 DOM，反复挂载会打断正在播放的媒体
-          if (streaming) {
-            destroyMediaCards()
-            return
-          }
           mountMediaCards(root)
           void renderMermaidBlocks(root, seq, currentTheme)
           void renderMarkmapBlocks(root, seq, currentTheme)
@@ -795,6 +818,7 @@ export function MarkdownText(props: { text: string; class?: string; streaming?: 
   )
 
   onCleanup(() => {
+    if (streamRenderTimer !== undefined) clearTimeout(streamRenderTimer)
     renderSeq++
     destroyMarkmaps()
     destroyEcharts()

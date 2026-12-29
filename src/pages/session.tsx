@@ -887,6 +887,43 @@ export default function Session() {
   }
 
   /**
+   * flushStream
+   * 参数：无
+   * 核心流程：把合并中的 assistant 文本分片落盘并清理定时器；非文本事件先冲刷，避免顺序错乱
+   */
+  function flushStream() {
+    if (streamFlushTimer !== undefined) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = undefined
+    }
+    const msg = pendingStreamMsg
+    pendingStreamMsg = null
+    if (msg) upsertMessage(msg)
+  }
+
+  /**
+   * clearStreamFlush
+   * 参数：无
+   * 核心流程：会话切换或卸载时丢弃未落盘的分片，防止旧会话状态串台
+   */
+  function clearStreamFlush() {
+    if (streamFlushTimer !== undefined) clearTimeout(streamFlushTimer)
+    streamFlushTimer = undefined
+    pendingStreamMsg = null
+  }
+  let streamFlushTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingStreamMsg: ChatMessage | null = null
+
+  /**
+   * isStreamingTextUpdate
+   * 参数：msg SSE 推送的消息
+   * 核心流程：仅纯文本/思考分片允许合并；含工具调用、结束标记的消息立即刷新
+   */
+  function isStreamingTextUpdate(msg: ChatMessage): boolean {
+    return msg.role === "assistant" && msg.parts.every((part) => part.type === "text" || part.type === "reasoning")
+  }
+
+  /**
    * registerAgentCalls
    * 参数：message 任意会话消息
    * 核心流程：扫描 agent tool_call，按 messageID$$toolCallID 登记子会话，
@@ -1606,6 +1643,15 @@ export default function Session() {
    */
   function handleEvent(ev: WorkspaceEvent) {
     const sid = params.sessionId
+    const incomingMsg = ev.type === "message" ? (ev.payload as ChatMessage | null) : null
+    // 只对当前会话的纯文本/思考分片做合并，其余事件先冲刷缓冲，保证顺序
+    const coalesceText =
+      ev.type === "message" &&
+      ev.eventType === "updated" &&
+      !!incomingMsg?.id &&
+      incomingMsg.session_id === sid &&
+      isStreamingTextUpdate(incomingMsg)
+    if (!coalesceText) flushStream()
     // 运行中工具的实时输出（后端 tool_progress 事件）：按 shell_id 存尾部快照，
     // Job Output 卡片收到后整体替换正文；与本会话无关的（子会话）事件直接丢弃
     if (ev.type === "tool_progress") {
@@ -1631,7 +1677,7 @@ export default function Session() {
       return
     }
     if (ev.type === "message") {
-      const msg = ev.payload as ChatMessage | null
+      const msg = incomingMsg
       if (!msg || !msg.id) return
       // 子会话事件：登记过的 child session 才接收，避免 title 生成等内部会话污染时间线
       if (msg.session_id !== sid) {
@@ -1656,6 +1702,13 @@ export default function Session() {
         return
       }
       if (ev.eventType === "created" || ev.eventType === "updated") {
+        if (coalesceText && msg) {
+          pendingStreamMsg = msg
+          if (streamFlushTimer === undefined) {
+            streamFlushTimer = setTimeout(flushStream, 60)
+          }
+          return
+        }
         upsertMessage(msg)
       }
       return
@@ -2282,6 +2335,7 @@ export default function Session() {
           void loadYolo(wsId)
         })
         onCleanup(() => {
+          clearStreamFlush()
           unsubscribeOpen()
           unsubscribe()
           closeEvents()
