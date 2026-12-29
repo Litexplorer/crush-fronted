@@ -28,7 +28,7 @@ import {
   type SummarizePreview,
 } from "../lib/sessions"
 import { cancel, getAgentFull, initAgent, newRunId, sendMessage, setCurrentSession, setMainAgent, updateAgent } from "../lib/agent"
-import { closeEvents, ensureEvents, eventsConnection, onEventsOpen, subscribeEvents, type WorkspaceEvent } from "../lib/events"
+import { closeEvents, ensureEvents, eventsConnection, onEventsOpen, onResync, setEventsSessionId, subscribeEvents, type WorkspaceEvent } from "../lib/events"
 import { setSessionRunning } from "../lib/run-status"
 import {
   getPermissionMode,
@@ -444,7 +444,7 @@ export default function Session() {
   const [modelSelection, setModelSelection] = createSignal<SelectedModel>()
   // 会话信息弹窗开关（Ctrl+Alt+I 或头部 ⓘ 按钮）
   const [infoOpen, setInfoOpen] = createSignal(false)
-  // 当前模型是否支持图片：undefined = 能力未知（不拦截），false = 明确不支持（发送前提示）
+  // 当前模型是否支持图片：只有 true 可带图片发送；undefined = 能力未知、false = 明确不支持，均先拦截提示避免后端静默丢弃
   const [modelSupportsImages, setModelSupportsImages] = createSignal<boolean>()
 
   // 子 agent：按 child session id 缓存消息/会话信息，供 SubagentCard 展开与实时更新
@@ -1960,10 +1960,16 @@ export default function Session() {
     // 运行中发送属于插队：run_id 留空，后端在下一步折叠；空闲时生成独立 run id
     const wasBusy = busy()
 
-    // 模型明确不支持图片时直接拦截：后端 preparePrompt 会静默丢弃图片附件
+    // 模型不支持或能力未知时直接拦截：后端 preparePrompt 会静默丢弃图片附件
     const pendingImages = images()
-    if (pendingImages.length > 0 && modelSupportsImages() === false) {
-      showComposerToast("当前模型不支持图片，请切换到支持视觉的模型")
+    const supportsImages = modelSupportsImages()
+    if (pendingImages.length > 0 && supportsImages !== true) {
+      // 阻止发送并提示切换支持图片的模型或移除图片，保留草稿与待发图片
+      const msg = supportsImages === false
+        ? "当前模型不支持图片，请切换到支持图片的模型或移除图片"
+        : "当前模型图片能力未知，请切换到支持图片的模型或移除图片"
+      setSendError(msg)
+      showComposerToast(msg)
       return
     }
 
@@ -2323,9 +2329,13 @@ export default function Session() {
         setCompactPreview(undefined)
         setDeleteTurnTarget(undefined)
         setPlanError("")
+        setSendError("")
         setWorkspaceInfo(undefined)
         if (highlightTimer) clearTimeout(highlightTimer)
         ensureEvents(wsId)
+        // 上报会话作用域并订阅 resync：服务端要求重载时拉取会话详情与消息列表
+        setEventsSessionId(sid)
+        const unsubscribeResync = onResync(() => void refreshSession())
         const unsubscribe = subscribeEvents(handleEvent)
         // current-session 上报由 SSE 打开事件驱动：首次建连/重连成功都会触发；
         // 已连接时注册即触发，保证会话切换立即上报（不在挂载时盲调，避免 409）。
@@ -2336,9 +2346,11 @@ export default function Session() {
         })
         onCleanup(() => {
           clearStreamFlush()
+          unsubscribeResync()
           unsubscribeOpen()
           unsubscribe()
           closeEvents()
+          setEventsSessionId(null)
           // 离开页面：空 session_id 清除登记，避免会话作用域事件继续路由到本客户端
           void reportCurrentSession(wsId, null)
         })

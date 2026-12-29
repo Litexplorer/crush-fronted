@@ -1,7 +1,5 @@
-# 占位立绘来源
+# 小鲸形象资源
 
-- 仓库：`Sutera-Diffusus/dsh-whale-musume`（MIT，© Sutera-Diffusus）
-- 路径：`assets/generated/dsh-whale-state-*.webp`
-- 已取用：`idle.webp`（idle-cute）、`thinking.webp`、`done.webp`（success）、`error.webp`（failure）
-- 说明：原仓库立绘由作者用第三方图像接口生成，MIT 覆盖仓库代码与产物；"鲸鱼娘"形象涉及 DeepSeek 品牌，
-  对外分发前需替换为自有角色，当前仅作开发期占位。
+- 文件：`idle.webp`（待机）、`thinking.webp`（思考）、`done.webp`（完成）、`error.webp`（出错）
+- 说明：项目自有角色「小鲸」的四种状态立绘，供右下角气泡坞按会话与互动状态切换；
+  与界面文案「小鲸」保持一致，不引入外部图片资产。

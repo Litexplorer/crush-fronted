@@ -4,7 +4,7 @@
  * 核心流程：marked（GFM + 换行）解析 → 自定义 renderer 用 highlight.js 高亮代码块 →
  *           调用链代码块/段落转 details 折叠树 → Mermaid / Markmap / ECharts / 梯形图（LAD）代码块转为待渲染占位 →
  *           DOMPurify 清洗（禁 style；链接统一 target=_blank + rel=noopener）→ innerHTML 输出 →
- *           挂载后异步把 Mermaid 占位渲染成 SVG（流式期间只展示源码）
+ *           每次 DOM 更新释放旧实例并重置占位，再渐进渲染公式 / Mermaid / Markmap / ECharts / 梯形图与媒体卡片
  */
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
@@ -531,8 +531,8 @@ function renderMathBlocks(root: HTMLElement) {
  * MarkdownText
  * 参数：props.text 文本；props.class 附加样式；props.streaming 是否仍在流式输出
  * 核心流程：createMemo 缓存解析结果并注入 md-body；
- *           挂载后同步渲染 KaTeX 公式、按序把 Mermaid / Markmap / ECharts / 梯形图占位渲染成图形（流式期间仅展示源码）；
- *           正文里独立成段的 URL 渲染成多媒体卡片（音频/视频/图片/链接）；
+ *           每次 DOM 更新先释放旧实例并重置占位，再同步渲染 KaTeX 公式、按序把 Mermaid / Markmap / ECharts / 梯形图占位渲染成图形；
+ *           正文里独立成段的 URL 渲染成多媒体卡片（音频/视频/图片/链接），流式期间同样渐进补齐；
  *           事件委托处理调用链展开/折叠与 Mermaid 源码切换
  */
 export function MarkdownText(props: { text: string; class?: string; streaming?: boolean }) {
@@ -797,11 +797,7 @@ export function MarkdownText(props: { text: string; class?: string; streaming?: 
         queueMicrotask(() => {
           if (seq !== renderSeq || !root.isConnected) return
           applyCodeClamps(root, streaming)
-          // 流式期间只展示源码：跳过占位重置、公式与图表渲染，结束态统一补齐
-          if (streaming) {
-            destroyMediaCards()
-            return
-          }
+          // 动作：每次 DOM 更新都释放旧实例、重置占位并重渲染公式/图表/媒体 → 结果：流式期间渐进展示，文本继续增长后自动重试失败块，结束态补齐
           resetMermaidBlocks(root)
           resetMarkmapBlocks(root)
           resetEchartsBlocks(root)

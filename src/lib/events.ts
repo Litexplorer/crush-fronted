@@ -3,12 +3,13 @@
  * 核心流程：workspace SSE 单一 EventSource 封装 ——
  *           服务端 data: 行为双层信封 {type, payload:{type,payload}}（pubsub.Payload 外层、
  *           pubsub.Event 内层，见 internal/server/events.go wrapEvent），解包归一为
- *           {type, eventType, payload} 后广播给订阅者；terminal_call 事件交给终端宿主异步执行；
- *           断开时关闭原生自动重连，3 秒后自动重连一次，再失败保持 disconnected 由下次 ensureEvents 重建
+ *           {type, eventType, payload} 后广播给订阅者；
+ *           连接带 client_id、terminal_view=1 与会话作用域 session_id，
+ *           断开时关闭原生自动重连，3 秒后带 last_event_id 重连一次，再失败保持 disconnected
+ *           由下次 ensureEvents 重建；收到 resync 时清空续传 id 并通知订阅者重载状态
  */
 import { createSignal, type Accessor } from "solid-js"
 import { getClientId } from "./clientId"
-import { handleTerminalCall, type TerminalCall } from "./terminal-host"
 
 /** 连接状态：connecting 建连中 / connected 已建立 / disconnected 已断开 */
 export type ConnectionState = "connecting" | "connected" | "disconnected"
@@ -20,32 +21,50 @@ export interface WorkspaceEvent {
   payload: unknown
 }
 
+/** 断线后手动重连的等待时长 */
+const RECONNECT_DELAY_MS = 3_000
+
 let es: EventSource | null = null
 let currentWsId: string | null = null
+let currentSessionId: string | null = null
+let lastEventId = ""
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 let reconnectUsed = false
 
 const listeners = new Set<(ev: WorkspaceEvent) => void>()
 /** 连接打开回调：每次 SSE 变为 connected（首次建连/重连成功）时触发 */
 const openListeners = new Set<() => void>()
+/** resync 回调：服务端无法续传事件流时通知订阅者重新加载状态 */
+const resyncListeners = new Set<() => void>()
 const [connection, setConnection] = createSignal<ConnectionState>("disconnected")
 
-/**
- * open
- * 参数：wsId workspace ID
- * 核心流程：建立 EventSource（client_id 必填，requireClientID 校验 UUID）
- *           → onopen 置 connected → onmessage 解双层信封并广播 → onerror 关闭后 3 秒重连一次
- */
-function open(wsId: string) {
-  setConnection("connecting")
-  // 重连定时器可能在路由切换后又触发：先关旧连接并清掉自己的定时器，
-  // 否则会多开一条永不关闭的 EventSource，白占一条同源连接
+/** 关闭当前 EventSource 并取消挂起的重连计时器，保留会话作用域与续传 id */
+function disconnectSource(): void {
   clearTimeout(reconnectTimer)
   if (es) {
     es.close()
     es = null
   }
-  const url = `/v1/workspaces/${encodeURIComponent(wsId)}/events?client_id=${encodeURIComponent(getClientId())}&terminal_host=1`
+}
+
+/**
+ * open
+ * 参数：wsId workspace ID；resume 是否带上 last_event_id 断点续传
+ * 核心流程：建立 EventSource（client_id 必填、terminal_view=1，带 session_id 与可选 last_event_id）
+ *           → onopen 置 connected → onmessage 记录 lastEventId、解双层信封并广播，
+ *             收到 resync 时清空续传 id 并通知订阅者 → onerror 关闭后 3 秒带 last_event_id 重连一次
+ */
+function open(wsId: string, resume = false): void {
+  setConnection("connecting")
+  // 重连定时器可能在路由切换后又触发：先关旧连接并清掉自己的定时器，
+  // 否则会多开一条永不关闭的 EventSource，白占一条同源连接
+  disconnectSource()
+  const params = new URLSearchParams()
+  params.set("client_id", getClientId())
+  params.set("terminal_view", "1")
+  if (currentSessionId) params.set("session_id", currentSessionId)
+  if (resume && lastEventId) params.set("last_event_id", lastEventId)
+  const url = `/v1/workspaces/${encodeURIComponent(wsId)}/events?${params.toString()}`
   const source = new EventSource(url)
   es = source
 
@@ -57,6 +76,8 @@ function open(wsId: string) {
   }
 
   source.onmessage = (e: MessageEvent<string>) => {
+    // 浏览器 EventSource 仅收到带 id 行的事件才更新 lastEventId，非空即记录续传点
+    if (e.lastEventId) lastEventId = e.lastEventId
     let outer: { type?: string; payload?: unknown }
     try {
       outer = JSON.parse(e.data) as { type?: string; payload?: unknown }
@@ -69,57 +90,66 @@ function open(wsId: string) {
     const eventType = inner && typeof inner.type === "string" ? inner.type : ""
     const payload = inner && inner.payload !== undefined ? inner.payload : inner
     const event: WorkspaceEvent = { type: outer.type ?? "", eventType, payload }
-    // 终端调用：服务端经 SSE 转发 terminal_call，交给本地终端宿主异步执行（不阻塞广播）
-    if (outer.type === "terminal_call") {
-      const call = payload as Partial<TerminalCall> | null | undefined
-      const forOtherClient = typeof call?.client_id === "string" && call.client_id !== getClientId()
-      if (call && typeof call.id === "string" && typeof call.op === "string" && !forOtherClient) {
-        // 每个 call 独立 async 执行，不等待它完成，以免拖慢后续 SSE 事件
-        void handleTerminalCall(currentWsId ?? wsId, call as TerminalCall)
-      }
+    if (outer.type === "resync") {
+      // 无法续传：清空断点续传 id（resync 事件自带最新 event id），通知订阅者重新加载状态
+      lastEventId = ""
+      for (const fn of resyncListeners) fn()
     }
     for (const fn of listeners) fn(event)
   }
 
   source.onerror = () => {
-    // 关闭原生自动重连，改为自行控制：3 秒后重连一次
+    // 关闭原生自动重连，改为自行控制：3 秒后带 last_event_id 重连一次
     source.close()
     if (es === source) es = null
     setConnection("disconnected")
     if (reconnectUsed) return
     reconnectUsed = true
     reconnectTimer = setTimeout(() => {
-      if (currentWsId === wsId) open(wsId)
-    }, 3000)
+      if (currentWsId === wsId) open(wsId, true)
+    }, RECONNECT_DELAY_MS)
   }
 }
 
 /**
  * ensureEvents
  * 参数：wsId workspace ID
- * 核心流程：同一 workspace 已有连接则复用；否则关闭旧连接并新建（全局同时只有一个 EventSource）
+ * 核心流程：同一 workspace 已有连接则复用；否则关闭旧连接、切换 workspace 时清零续传 id 并新建
+ *           （全局同时只有一个 EventSource）
  */
 export function ensureEvents(wsId: string): void {
   if (es && currentWsId === wsId) return
-  closeEvents()
-  currentWsId = wsId
+  disconnectSource()
   reconnectUsed = false
+  if (currentWsId !== wsId) lastEventId = ""
+  currentWsId = wsId
   open(wsId)
+}
+
+/**
+ * setEventsSessionId
+ * 参数：sessionId 当前查看的会话 ID，传 null 清除作用域
+ * 核心流程：更新会话作用域；已有 SSE 连接时重连以带上新的 session_id 查询参数
+ */
+export function setEventsSessionId(sessionId: string | null): void {
+  currentSessionId = sessionId || null
+  if (currentWsId && es) {
+    reconnectUsed = false
+    open(currentWsId)
+  }
 }
 
 /**
  * closeEvents
  * 参数：无
- * 核心流程：取消重连计时器、关闭 EventSource、状态复位为 disconnected（页面卸载时调用）
+ * 核心流程：取消重连计时器、关闭 EventSource、清空会话作用域与续传 id、状态复位为 disconnected（页面卸载时调用）
  */
 export function closeEvents(): void {
-  clearTimeout(reconnectTimer)
+  disconnectSource()
   reconnectUsed = false
   currentWsId = null
-  if (es) {
-    es.close()
-    es = null
-  }
+  currentSessionId = null
+  lastEventId = ""
   setConnection("disconnected")
 }
 
@@ -132,6 +162,18 @@ export function subscribeEvents(fn: (ev: WorkspaceEvent) => void): () => void {
   listeners.add(fn)
   return () => {
     listeners.delete(fn)
+  }
+}
+
+/**
+ * onResync
+ * 参数：fn 服务端 resync 回调
+ * 核心流程：注册 resync 监听器，返回取消订阅函数（组件 onCleanup 时调用）
+ */
+export function onResync(fn: () => void): () => void {
+  resyncListeners.add(fn)
+  return () => {
+    resyncListeners.delete(fn)
   }
 }
 
