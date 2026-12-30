@@ -49,6 +49,166 @@ html[data-theme="ayu"] {
   --status-disconnected: #55595f;
 }
 
+html[data-theme="caligo-aurora-noir"] {
+  color-scheme: dark;
+
+  --bg-deep: #001519;
+  --bg-base: #001a1f;
+  --bg-raised: #001f24;
+  --text-base: #bbd7dc;
+  --text-muted: #9eb6bb;
+  --text-faint: #81979b;
+  --border-base: #02242a;
+  --border-strong: #395a5f;
+  --accent: #00c380;
+  --status-connected: #22e046;
+  --status-disconnected: #546B70;
+}
+
+html[data-theme="caligo-cinder"] {
+  color-scheme: dark;
+
+  --bg-deep: #140001;
+  --bg-base: #190103;
+  --bg-raised: #1e0305;
+  --text-base: #e4cac9;
+  --text-muted: #c2aaaa;
+  --text-faint: #a28c8c;
+  --border-base: #230708;
+  --border-strong: #5d4242;
+  --accent: #b3241f;
+  --status-connected: #00ce39;
+  --status-disconnected: #725B5C;
+}
+
+html[data-theme="caligo-deep-sable"] {
+  color-scheme: dark;
+
+  --bg-deep: #100f20;
+  --bg-base: #141425;
+  --bg-raised: #19182a;
+  --text-base: #cecfe4;
+  --text-muted: #afafc3;
+  --text-faint: #9090a2;
+  --border-base: #1d1d2f;
+  --border-strong: #525265;
+  --accent: #3b9cf6;
+  --status-connected: #00ce39;
+  --status-disconnected: #656576;
+}
+
+html[data-theme="caligo-eclipse"] {
+  color-scheme: dark;
+
+  --bg-deep: #061016;
+  --bg-base: #0a141a;
+  --bg-raised: #0e191f;
+  --text-base: #bfd5e2;
+  --text-muted: #a1b4c1;
+  --text-faint: #8395a0;
+  --border-base: #121d24;
+  --border-strong: #46545d;
+  --accent: #c2ac00;
+  --status-connected: #00ce39;
+  --status-disconnected: #596871;
+}
+
+html[data-theme="caligo-graphite-flux"] {
+  color-scheme: dark;
+
+  --bg-deep: #0b0e14;
+  --bg-base: #101318;
+  --bg-raised: #14171d;
+  --text-base: #c6d2e5;
+  --text-muted: #a7b2c3;
+  --text-faint: #8993a3;
+  --border-base: #181c21;
+  --border-strong: #4c535c;
+  --accent: #00b597;
+  --status-connected: #00ce39;
+  --status-disconnected: #5F6672;
+}
+
+html[data-theme="caligo-mandarian"] {
+  color-scheme: dark;
+
+  --bg-deep: #1c0e00;
+  --bg-base: #221200;
+  --bg-raised: #281601;
+  --text-base: #decebc;
+  --text-muted: #bdae9e;
+  --text-faint: #9d9081;
+  --border-base: #2d1b04;
+  --border-strong: #62513b;
+  --accent: #db9900;
+  --status-connected: #00ce39;
+  --status-disconnected: #726454;
+}
+
+html[data-theme="caligo-midnight-atelier"] {
+  color-scheme: dark;
+
+  --bg-deep: #130a20;
+  --bg-base: #170e25;
+  --bg-raised: #1c132a;
+  --text-base: #d4cde2;
+  --text-muted: #b3adc1;
+  --text-faint: #948fa0;
+  --border-base: #20182f;
+  --border-strong: #564e65;
+  --accent: #ce74e3;
+  --status-connected: #00ce39;
+  --status-disconnected: #686275;
+}
+
+html[data-theme="caligo-nebula-night"] {
+  color-scheme: dark;
+
+  --bg-deep: #050a0f;
+  --bg-base: #080e14;
+  --bg-raised: #0d1218;
+  --text-base: #c3d3e4;
+  --text-muted: #a4b3c3;
+  --text-faint: #8794a2;
+  --border-base: #11171d;
+  --border-strong: #464f59;
+  --accent: #9297dc;
+  --status-connected: #00ce39;
+  --status-disconnected: #5B6570;
+}
+
+html[data-theme="caligo-obsidian-glow"] {
+  color-scheme: dark;
+
+  --bg-deep: #190b1c;
+  --bg-base: #1e1021;
+  --bg-raised: #231426;
+  --text-base: #dacbde;
+  --text-muted: #b9acbc;
+  --text-faint: #9a8d9c;
+  --border-base: #28192b;
+  --border-strong: #5d4e61;
+  --accent: #00c3c3;
+  --status-connected: #00ce39;
+  --status-disconnected: #6F6171;
+}
+
+html[data-theme="caligo-void-ember"] {
+  color-scheme: dark;
+
+  --bg-deep: #210313;
+  --bg-base: #260617;
+  --bg-raised: #2b0a1c;
+  --text-base: #e1c9d4;
+  --text-muted: #c0aab3;
+  --text-faint: #9f8c94;
+  --border-base: #310f21;
+  --border-strong: #664757;
+  --accent: #ec55b5;
+  --status-connected: #00ce39;
+  --status-disconnected: #755D68;
+}
+
 html[data-theme="carbonfox"] {
   color-scheme: dark;
 
@@ -511,6 +671,22 @@ html[data-theme="palenight"] {
   --accent: #82aaff;
   --status-connected: #c3e88d;
   --status-disconnected: #555970;
+}
+
+html[data-theme="parchment-dark"] {
+  color-scheme: dark;
+
+  --bg-deep: #15110C;
+  --bg-base: #1E1811;
+  --bg-raised: #292117;
+  --text-base: #EADFC8;
+  --text-muted: #B9A98E;
+  --text-faint: #8C7C66;
+  --border-base: #4B3D2C;
+  --border-strong: #7b6e5b;
+  --accent: #D0A869;
+  --status-connected: #9AAF73;
+  --status-disconnected: #6B5D4D;
 }
 
 html[data-theme="rosepine"] {
