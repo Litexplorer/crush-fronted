@@ -18,7 +18,12 @@ export interface ProviderModel {
   can_reason?: boolean
   reasoning_levels?: string[]
   default_reasoning_effort?: string
-  /** catwalk.SupportImages 的 JSON 名；true 表示模型可接收图片附件 */
+  /** 新版模型目录：能力按 capabilities 分组，图片能力为 capabilities.vision */
+  capabilities?: {
+    vision?: boolean
+    audio?: boolean
+  }
+  /** 旧版字段：catwalk.SupportImages 的 JSON 名；仍作为回退兼容 */
   supports_attachments?: boolean
 }
 

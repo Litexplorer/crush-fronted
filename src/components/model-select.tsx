@@ -188,12 +188,14 @@ export default function ModelSelect(props: {
   /**
    * supportsImagesOf
    * 参数：model 选中的 provider/model
-   * 核心流程：在合并后的目录中查 supports_attachments；未知时返回 undefined
+   * 核心流程：优先读取新版 capabilities.vision，缺失时回退旧字段 supports_attachments；
+   *           两者都没有时返回 undefined 表示未知
    */
   function supportsImagesOf(model: SelectedModel | undefined): boolean | undefined {
     if (!model?.provider || !model.model) return undefined
     const provider = allProviders().find((p) => p.id === model.provider)
-    return provider?.models?.find((m) => m.id === model.model)?.supports_attachments
+    const modelInfo = provider?.models?.find((m) => m.id === model.model)
+    return modelInfo?.capabilities?.vision ?? modelInfo?.supports_attachments
   }
 
   /**
