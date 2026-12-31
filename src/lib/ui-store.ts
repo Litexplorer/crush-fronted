@@ -59,13 +59,23 @@ const [theme, setThemeSignal] = createSignal<Theme>(readTheme())
 applyTheme(theme())
 
 /**
- * setTheme
+ * previewTheme
  * 参数：next 目标主题
- * 核心流程：更新 signal + 立即应用 + 持久化；存储失败不影响当前会话
+ * 核心流程：更新 signal 与页面配色但不写入 localStorage；
+ *           用于 1 秒预览，Esc 取消时可直接回滚到原主题
  */
-export function setTheme(next: Theme) {
+export function previewTheme(next: Theme) {
   setThemeSignal(next)
   applyTheme(next)
+}
+
+/**
+ * setTheme
+ * 参数：next 目标主题
+ * 核心流程：应用主题并持久化；存储失败不影响当前会话
+ */
+export function setTheme(next: Theme) {
+  previewTheme(next)
   try {
     localStorage.setItem(THEME_KEY, next)
   } catch {

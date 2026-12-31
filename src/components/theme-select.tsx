@@ -3,13 +3,13 @@
  * 参数：trigger 触发形态（icon 标题栏图标 / field 设置面板表单行）
  * 核心流程：主题下拉 ——
  *           按钮展开浮层（Portal 到 body，避免被设置面板滚动容器裁剪）→
- *           搜索框按名称/id 过滤 → ↑↓ 移动、Enter 选中、Esc 收起 →
- *           每行左侧双色块预览，选中即切换主题并把焦点还给按钮
+ *           搜索框按名称/id 过滤 → ↑↓/悬停移动选中项，选中项变化 1 秒后实时预览 →
+ *           Enter 确认变更、Esc 取消并恢复原主题；预览不写入 localStorage，确认后才持久化
  */
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { Portal } from "solid-js/web"
-import { setTheme, theme } from "../lib/ui-store"
-import { themeLabel, themeMode, THEMES, type ThemeDef } from "../lib/themes"
+import { previewTheme, setTheme, theme } from "../lib/ui-store"
+import { themeLabel, themeMode, THEMES, type Theme, type ThemeDef } from "../lib/themes"
 
 /** icon 形态浮层宽度：标题栏按钮本身只有 28px，固定成便于扫读的宽度 */
 const ICON_MENU_WIDTH = 264
@@ -19,11 +19,15 @@ export default function ThemeSelect(props: { trigger?: "icon" | "field" }) {
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
   const [anchor, setAnchor] = createSignal({ left: 8, top: 0, width: ICON_MENU_WIDTH })
+  const [previewTarget, setPreviewTarget] = createSignal<Theme>()
+  const [previewing, setPreviewing] = createSignal(false)
   let rootRef: HTMLDivElement | undefined
   let buttonRef: HTMLButtonElement | undefined
   let inputRef: HTMLInputElement | undefined
   let listRef: HTMLDivElement | undefined
   let menuRef: HTMLDivElement | undefined
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
+  let previewOriginal: Theme | undefined
 
   /** 设置面板形态：按钮展示当前主题名并撑满整行 */
   const isField = () => props.trigger === "field"
@@ -38,32 +42,99 @@ export default function ThemeSelect(props: { trigger?: "icon" | "field" }) {
   /** 当前主题的双色块预览 */
   const currentPreview = () => THEMES.find((item) => item.id === theme())?.preview
 
+  /** 当前选中项的主题 id：↑↓、鼠标悬停、搜索过滤变化时驱动预览 */
+  const selectedTheme = createMemo<Theme | undefined>(() => filtered()[active()]?.id)
+
   /** 展开：按触发按钮位置定位浮层，并把选中行落在当前主题上 */
   function openMenu() {
     const rect = buttonRef?.getBoundingClientRect()
     const width = isField() ? (rect?.width ?? ICON_MENU_WIDTH) : ICON_MENU_WIDTH
     const left = isField() ? (rect?.left ?? 8) : (rect?.right ?? width + 8) - width
     setAnchor({ left: Math.max(8, left), top: (rect?.bottom ?? 0) + 4, width })
+    clearPreviewTimer()
+    previewOriginal = theme()
+    setPreviewTarget(undefined)
+    setPreviewing(false)
     setQuery("")
     setActive(Math.max(0, THEMES.findIndex((item) => item.id === theme())))
     setOpen(true)
     queueMicrotask(() => inputRef?.focus())
   }
 
-  /** 收起：默认把焦点还给触发按钮，点击外部收起时不动焦点 */
+  /** 清掉尚未触发的预览定时器 */
+  function clearPreviewTimer() {
+    if (previewTimer !== undefined) {
+      clearTimeout(previewTimer)
+      previewTimer = undefined
+    }
+  }
+
+  /** 取消待确认的预览并恢复原主题 */
+  function cancelPreview() {
+    clearPreviewTimer()
+    const original = previewOriginal
+    previewOriginal = undefined
+    setPreviewTarget(undefined)
+    setPreviewing(false)
+    if (original !== undefined) previewTheme(original)
+  }
+
+  /** 收起：取消预览（恢复原主题），默认把焦点还给触发按钮；点击外部收起时不动焦点 */
   function close(refocus = true) {
+    cancelPreview()
     setOpen(false)
     if (refocus) queueMicrotask(() => buttonRef?.focus())
   }
 
-  /** 选中一行：立即切换主题并收起 */
-  function pick(item: ThemeDef | undefined) {
-    if (!item) return
-    setTheme(item.id)
+  /**
+   * schedulePreview
+   * 参数：next 当前选中项主题 id
+   * 核心流程：选中项变化后启动 1 秒定时器做无持久化预览；回到原主题立即恢复，
+   *           避免停留在其它预览色上
+   */
+  function schedulePreview(next: Theme) {
+    if (previewOriginal === undefined) return
+    if (next === previewOriginal) {
+      clearPreviewTimer()
+      setPreviewTarget(undefined)
+      setPreviewing(false)
+      if (theme() !== previewOriginal) previewTheme(previewOriginal)
+      return
+    }
+    if (previewTarget() === next && (previewing() || previewTimer !== undefined)) return
+    clearPreviewTimer()
+    setPreviewTarget(next)
+    setPreviewing(false)
+    previewTimer = setTimeout(() => {
+      previewTimer = undefined
+      previewTheme(next)
+      setPreviewing(true)
+    }, 1000)
+  }
+
+  // 选中项变化（↑↓ / 鼠标悬停 / 搜索过滤）：延迟 1 秒更新页面配色预览
+  createEffect(
+    on(selectedTheme, (next) => {
+      if (!open() || !next) return
+      schedulePreview(next)
+    }),
+  )
+
+  /** 确认当前选中主题：写入 localStorage 并收起 */
+  function confirmSelected() {
+    const next = selectedTheme() ?? previewTarget() ?? previewOriginal
+    if (!next) return
+    clearPreviewTimer()
+    previewOriginal = undefined
+    setPreviewTarget(undefined)
+    setPreviewing(false)
+    setTheme(next)
     close()
   }
 
-  /** 搜索框键盘：↑↓ 移动、Enter 选中、Esc 收起，其余按键留给输入 */
+  onCleanup(() => cancelPreview())
+
+  /** 搜索框键盘：↑↓ 移动选中项，Enter 确认当前选中，Esc 取消并收起 */
   function handleKeyDown(event: KeyboardEvent) {
     const list = filtered()
     if (event.key === "Escape") {
@@ -83,7 +154,7 @@ export default function ThemeSelect(props: { trigger?: "icon" | "field" }) {
         break
       case "Enter":
         event.preventDefault()
-        pick(list[active()])
+        confirmSelected()
         break
     }
   }
@@ -219,9 +290,16 @@ export default function ThemeSelect(props: { trigger?: "icon" | "field" }) {
                     aria-selected={theme() === item.id}
                     data-theme-row={index()}
                     class="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-start text-[12px] text-text transition-colors hover:bg-raised"
-                    classList={{ "bg-raised": active() === index() }}
+                    classList={{
+                      "bg-raised": active() === index(),
+                      "ring-1 ring-accent/40": previewTarget() === item.id,
+                    }}
                     onMouseEnter={() => setActive(index())}
-                    onClick={() => pick(item)}
+                    onClick={() => {
+                      setActive(index())
+                      schedulePreview(item.id)
+                      queueMicrotask(() => inputRef?.focus())
+                    }}
                   >
                     {/* 双色块：底色 + 强调色边框，快速区分同色系主题 */}
                     <span
@@ -243,6 +321,16 @@ export default function ThemeSelect(props: { trigger?: "icon" | "field" }) {
                 <div class="px-2 py-3 text-center text-[11px] text-faint">No matches</div>
               </Show>
             </div>
+            <Show when={previewTarget()}>
+              {(id) => (
+                <div class="flex shrink-0 items-center justify-between gap-2 border-t border-edge px-2.5 py-1.5 text-[11px] text-faint">
+                  <span class="min-w-0 truncate">
+                    {previewing() ? "预览中" : "1 秒后预览"} · {themeLabel(id())}
+                  </span>
+                  <span class="shrink-0">Enter 确认 · Esc 取消</span>
+                </div>
+              )}
+            </Show>
           </div>
         </Portal>
       </Show>
